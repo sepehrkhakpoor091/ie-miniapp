@@ -102,6 +102,7 @@ import {
   sendHeartbeatToBot,
   syncUserProfileToBot,
 } from './utils/apiBridge';
+import { resolveBootstrapOnboardingDecision } from './utils/bootstrapProfile';
 
 // Error Boundary & Core UI
 import { PixelErrorBoundary } from './components/ui/PixelErrorBoundary';
@@ -135,10 +136,25 @@ import { OnboardingModal } from './components/modals/OnboardingModal';
 import { AnnouncementsDrawer } from './components/modals/AnnouncementsDrawer';
 import { CurriculumModal } from './components/modals/CurriculumModal';
 import { ProfessorsModal, PROFESSORS_DATA } from './components/modals/ProfessorsModal';
+import {
+  extractDeepLinkProfessorId,
+  resolveProfessorsOrDefault,
+  shouldFallbackToDefaultProfessors,
+} from './utils/professors';
+import {
+  loadStoredChartProgress,
+  normalizePassedCourseIds,
+  saveStoredChartProgress,
+} from './utils/curriculumEngine';
 import { RemindersModal } from './components/modals/RemindersModal';
 import { SupportModal } from './components/modals/SupportModal';
-import { EventDetailsModal } from './components/modals/EventDetailsModal';
-import { LootiAiModal } from './components/modals/LootiAiModal';
+
+function sanitizeAdminsForStorage(list: AdminUser[]): AdminUser[] {
+  return list.map((adm) => ({
+    ...adm,
+    personalPassword: '',
+  }));
+}
 
 export const APP_STORAGE_VERSION = 'v17_clean';
 const APP_STORAGE_VERSION_KEY = 'ie_app_storage_version';
@@ -152,7 +168,7 @@ const TRANSACTIONS_STORAGE_KEY = 'ie_student_transactions_v6';
 const VOUCHERS_STORAGE_KEY = 'ie_student_vouchers_v6';
 const QUESTS_STORAGE_KEY = 'ie_student_quests_v4';
 const EVENTS_STORAGE_KEY = 'ie_events_catalog_v4';
-const PROFESSORS_STORAGE_KEY = 'ie_professors_catalog_v4';
+const PROFESSORS_STORAGE_KEY = 'ie_professors_catalog_v5';
 const ADMINS_STORAGE_KEY = 'ie_admins_catalog_v5';
 const FEATURE_FLAGS_STORAGE_KEY = 'ie_feature_flags_v4';
 const STUDENTS_STORAGE_KEY = 'ie_students_catalog_v6';
@@ -167,6 +183,7 @@ const FEATURED_EVENT_STORAGE_KEY = 'ie_featured_event_id_v1';
 const ABOUT_CONFIG_STORAGE_KEY = 'ie_about_config_v1';
 
 const ONBOARDING_COMPLETED_KEY = 'ie_onboarding_completed_v6';
+const AVATAR_SELECTED_STORAGE_KEY = 'ie_selected_avatar_v1';
 
 // Clean unauthenticated default profile — zero hardcoded personal names or student IDs
 const DEFAULT_PROFILE: UserProfile = {
@@ -315,16 +332,20 @@ export default function App() {
   const [isAdminVaultOpen, setIsAdminVaultOpen] = useState(false);
   const [isKycTestActive, setIsKycTestActive] = useState(false);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
+  const [isAvatarOnlyOnboarding, setIsAvatarOnlyOnboarding] = useState(false);
+  const [isBotPreRegistered, setIsBotPreRegistered] = useState(false);
   const [isAnnouncementsDrawerOpen, setIsAnnouncementsDrawerOpen] = useState(false);
   const [announcementsInitialTab, setAnnouncementsInitialTab] = useState<'channel' | 'about'>(
     'channel'
   );
   const [isCurriculumModalOpen, setIsCurriculumModalOpen] = useState(false);
+  const [chartProgressIds, setChartProgressIds] = useState<string[]>(() =>
+    loadStoredChartProgress()
+  );
   const [isProfessorsModalOpen, setIsProfessorsModalOpen] = useState(false);
+  const [deepLinkProfessorId, setDeepLinkProfessorId] = useState<string | null>(null);
   const [isRemindersModalOpen, setIsRemindersModalOpen] = useState(false);
   const [isSupportModalOpen, setIsSupportModalOpen] = useState(false);
-  const [isAiModalOpen, setIsAiModalOpen] = useState(false);
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [selectedEventForCheckout, setSelectedEventForCheckout] =
     useState<EventItem | null>(null);
 
@@ -412,6 +433,7 @@ export default function App() {
     const scopedUserKey = getScopedStorageKey(USER_STORAGE_KEY, resolvedTgId);
     const scopedChecksumKey = getScopedStorageKey(CHECKSUM_STORAGE_KEY, resolvedTgId);
     const scopedOnboardingKey = getScopedStorageKey(ONBOARDING_COMPLETED_KEY, resolvedTgId);
+    const scopedAvatarKey = getScopedStorageKey(AVATAR_SELECTED_STORAGE_KEY, resolvedTgId);
 
     localStorage.setItem(scopedUserKey, JSON.stringify(normalizedUser));
     localStorage.setItem(scopedChecksumKey, nextChecksum);
@@ -421,6 +443,10 @@ export default function App() {
     if (normalizedUser.onboardingCompleted || hasValidStudentId) {
       localStorage.setItem(scopedOnboardingKey, 'true');
       localStorage.setItem(ONBOARDING_COMPLETED_KEY, 'true');
+      if (normalizedUser.avatar && normalizedUser.avatar.trim()) {
+        localStorage.setItem(scopedAvatarKey, normalizedUser.avatar.trim());
+        localStorage.setItem(AVATAR_SELECTED_STORAGE_KEY, normalizedUser.avatar.trim());
+      }
     }
     if (normalizedUser.onboardingCompleted && normalizedUser.studentId) {
       void syncUserProfileToBot(normalizedUser, allTickets, nextChecksum);
@@ -525,17 +551,31 @@ export default function App() {
     loadJsonOrFallback(EVENTS_STORAGE_KEY, EVENTS_DATA, (loadedEvents) => {
       setEventsCatalog(normalizeEventsList(loadedEvents));
     });
-    loadJsonOrFallback(PROFESSORS_STORAGE_KEY, PROFESSORS_DATA, setProfessorsCatalog);
+    loadJsonOrFallback(PROFESSORS_STORAGE_KEY, PROFESSORS_DATA, (loadedProfs) => {
+      setProfessorsCatalog(resolveProfessorsOrDefault(loadedProfs));
+    });
+
+    // Deep link to a specific professor timetable (?prof=ID or startapp=prof_ID)
+    const linkedProfId = extractDeepLinkProfessorId(
+      window.location.search,
+      window.Telegram?.WebApp?.initDataUnsafe?.start_param || ''
+    );
+    if (linkedProfId) {
+      setDeepLinkProfessorId(linkedProfId);
+      setIsProfessorsModalOpen(true);
+    }
     loadJsonOrFallback(ADMINS_STORAGE_KEY, DEFAULT_ADMINS, (loadedAdmins) => {
       const safe = Array.isArray(loadedAdmins) ? loadedAdmins : DEFAULT_ADMINS;
-      const cleaned = safe.filter(
-        (a) =>
-          a.id !== 'adm-2' &&
-          a.id !== 'adm-3' &&
-          a.telegramId !== '@parnia_ie_edu' &&
-          a.telegramId !== '@kianoosh_fin'
+      const cleaned = sanitizeAdminsForStorage(
+        safe.filter(
+          (a) =>
+            a.id !== 'adm-2' &&
+            a.id !== 'adm-3' &&
+            a.telegramId !== '@parnia_ie_edu' &&
+            a.telegramId !== '@kianoosh_fin'
+        )
       );
-      setAdminsCatalog(cleaned.length > 0 ? cleaned : DEFAULT_ADMINS);
+      setAdminsCatalog(cleaned.length > 0 ? cleaned : sanitizeAdminsForStorage(DEFAULT_ADMINS));
     });
     loadJsonOrFallback(FEATURE_FLAGS_STORAGE_KEY, DEFAULT_FEATURE_FLAGS, (loadedFlags) => {
       const localSw = getLocalSiteSwitchesOverride();
@@ -677,10 +717,11 @@ export default function App() {
         bootstrapSettled = true;
         setIsBootstrapping(false);
         if (!hasValidLocalProfile && !isOnboardingDone) {
+          setIsAvatarOnlyOnboarding(false);
           setIsOnboardingOpen(true);
         }
       }
-    }, 1500);
+    }, 2500);
 
     fetchMiniAppBootstrap(tgIdForBootstrap)
       .then((boot) => {
@@ -873,6 +914,12 @@ export default function App() {
       });
     }
 
+    if (Array.isArray(boot.chartProgress)) {
+      const normalizedServerChart = normalizePassedCourseIds(boot.chartProgress);
+      setChartProgressIds(normalizedServerChart);
+      saveStoredChartProgress(normalizedServerChart);
+    }
+
     const incomingAdmins =
       Array.isArray(boot.adminsCatalog) && boot.adminsCatalog.length > 0
         ? boot.adminsCatalog
@@ -881,8 +928,9 @@ export default function App() {
         ? boot.botConfig!.adminsCatalog!
         : undefined;
     if (incomingAdmins) {
-      setAdminsCatalog(incomingAdmins);
-      localStorage.setItem(ADMINS_STORAGE_KEY, JSON.stringify(incomingAdmins));
+      const safeAdmins = sanitizeAdminsForStorage(incomingAdmins);
+      setAdminsCatalog(safeAdmins);
+      localStorage.setItem(ADMINS_STORAGE_KEY, JSON.stringify(safeAdmins));
     }
 
     const incomingTimers =
@@ -973,11 +1021,12 @@ export default function App() {
       });
     }
 
-    if (Array.isArray(boot.professors) && boot.professors.length > 0) {
-      setProfessorsCatalog(boot.professors);
+    if (Array.isArray(boot.professors) && !shouldFallbackToDefaultProfessors(boot.professors)) {
+      const normalizedBootProfs = resolveProfessorsOrDefault(boot.professors);
+      setProfessorsCatalog(normalizedBootProfs);
       localStorage.setItem(
         PROFESSORS_STORAGE_KEY,
-        JSON.stringify(boot.professors)
+        JSON.stringify(normalizedBootProfs)
       );
     }
 
@@ -1045,12 +1094,16 @@ export default function App() {
             item.type === 'kyc' || item.type === 'student_card';
           const belongsToUser =
             (activeUser.studentId && item.studentId === activeUser.studentId) ||
-            (tgIdForBootstrap && item.telegramUserId === tgIdForBootstrap);
+            (tgIdForBootstrap &&
+              (item.telegramUserId === tgIdForBootstrap ||
+                String(item.userId || '') === tgIdForBootstrap));
           if (isKycItem && belongsToUser) {
             if (item.status === 'approved') {
               latestServerKycStatusForCurrentUser = 'verified';
             } else if (item.status === 'rejected') {
               latestServerKycStatusForCurrentUser = 'kyc_locked';
+            } else if (item.status === 'pending') {
+              latestServerKycStatusForCurrentUser = 'pending_review';
             }
           }
         }
@@ -1065,18 +1118,68 @@ export default function App() {
         const map = new Map<string, AdminReceiptItem>();
         for (const item of serverApprovals) {
           if (item && item.id) {
-            const localItem = prevMap.get(item.id);
+            const matchedLocal =
+              prevMap.get(item.id) ||
+              safePrev.find(
+                (loc) =>
+                  (loc.trackingCode &&
+                    item.trackingCode &&
+                    loc.trackingCode === item.trackingCode) ||
+                  (loc.studentId &&
+                    item.studentId &&
+                    loc.studentId === item.studentId &&
+                    ((loc.eventId && item.eventId && loc.eventId === item.eventId) ||
+                      (loc.eventTitle &&
+                        (item.eventTitle === loc.eventTitle ||
+                          item.title?.includes(loc.eventTitle)))))
+              );
             const resolvedImg = resolveReceiptOrKycImageUrl(item);
-            const fallbackLocalImg = localItem?.receiptImageUrl || localItem?.imageUrl || '';
+            const fallbackLocalImg =
+              matchedLocal?.receiptImageUrl || matchedLocal?.imageUrl || '';
             const normalizedItem: AdminReceiptItem = {
+              ...matchedLocal,
               ...item,
+              eventId: item.eventId || matchedLocal?.eventId,
+              eventTitle: item.eventTitle || matchedLocal?.eventTitle || item.title,
+              studentId: item.studentId || matchedLocal?.studentId || '',
+              telegramUserId:
+                item.telegramUserId ||
+                (item.userId ? String(item.userId) : undefined) ||
+                matchedLocal?.telegramUserId,
               imageUrl: resolvedImg || item.imageUrl || fallbackLocalImg,
               receiptImageUrl: resolvedImg || item.receiptImageUrl || fallbackLocalImg,
-              imageBase64: item.imageBase64 || resolvedImg || localItem?.imageBase64 || fallbackLocalImg,
+              imageBase64:
+                item.imageBase64 ||
+                resolvedImg ||
+                matchedLocal?.imageBase64 ||
+                fallbackLocalImg,
             };
             map.set(item.id, normalizedItem);
           }
         }
+
+        // Preserve any local pending receipts submitted by the current student that are not yet in serverApprovals
+        for (const loc of safePrev) {
+          if (!loc || !loc.id || loc.status !== 'pending') continue;
+          const alreadyInServer = Array.from(map.values()).some(
+            (srv) =>
+              srv.id === loc.id ||
+              (srv.trackingCode &&
+                loc.trackingCode &&
+                srv.trackingCode === loc.trackingCode) ||
+              (srv.studentId &&
+                loc.studentId &&
+                srv.studentId === loc.studentId &&
+                ((srv.eventId && loc.eventId && srv.eventId === loc.eventId) ||
+                  (srv.eventTitle &&
+                    loc.eventTitle &&
+                    srv.eventTitle === loc.eventTitle)))
+          );
+          if (!alreadyInServer) {
+            map.set(loc.id, loc);
+          }
+        }
+
         const mergedReceipts = Array.from(map.values());
         localStorage.setItem(RECEIPTS_STORAGE_KEY, JSON.stringify(mergedReceipts));
         return mergedReceipts;
@@ -1115,13 +1218,6 @@ export default function App() {
         return mergedChats;
       });
     }
-
-    const serverHasValidProfile = Boolean(
-      boot.completedProfile ||
-        boot.profile?.onboardingCompleted ||
-        (boot.profile?.studentId &&
-          String(boot.profile.studentId).trim().length >= 6)
-    );
 
     const currentAdminOverride =
       getAdminOverrideForStudent(activeUser) ||
@@ -1233,38 +1329,120 @@ export default function App() {
       });
     }
 
-    if (serverHasValidProfile && boot.profile) {
-      const resolvedKyc =
+    const scopedAvatarKey = getScopedStorageKey(
+      AVATAR_SELECTED_STORAGE_KEY,
+      tgIdForBootstrap
+    );
+    const savedExplicitAvatar = (
+      localStorage.getItem(scopedAvatarKey) ||
+      localStorage.getItem(AVATAR_SELECTED_STORAGE_KEY) ||
+      ''
+    ).trim();
+    const localKnownAvatar =
+      savedExplicitAvatar ||
+      (hasValidLocalProfile && isOnboardingDone && !isAvatarOnlyOnboarding
+        ? String(activeUser.avatar || '').trim()
+        : '');
+
+    const onboardingDecision = resolveBootstrapOnboardingDecision({
+      rawProfile: boot.profile,
+      fallbackTelegramId: tgIdForBootstrap,
+      hasValidLocalProfile,
+      localAvatar: localKnownAvatar,
+      isOnboardingDone,
+      completedProfileFlag: boot.completedProfile,
+    });
+
+    if (onboardingDecision.isPreRegisteredFromBot && onboardingDecision.normalizedProfile) {
+      const botProf = onboardingDecision.normalizedProfile;
+      setIsBotPreRegistered(true);
+      setIsKycTestActive(false);
+
+      const resolvedKyc: KycStatus =
         currentAdminOverride?.kycStatus ||
         latestServerKycStatusForCurrentUser ||
-        boot.profile.kycStatus ||
+        botProf.kycStatus ||
         activeUser.kycStatus ||
         'verified';
-      const serverProfile: UserProfile = {
+
+      const resolvedScore =
+        typeof currentAdminOverride?.score === 'number'
+          ? currentAdminOverride.score
+          : typeof botProf.score === 'number'
+          ? botProf.score
+          : activeUser.score ?? 0;
+      const lvlInfo = calculateLevelFromScore(resolvedScore);
+      const resolvedTgId =
+        tgIdForBootstrap ||
+        botProf.telegramUserId ||
+        activeUser.telegramUserId ||
+        'web-local-student';
+
+      const hydratedProfile: UserProfile = {
         ...DEFAULT_PROFILE,
         ...activeUser,
-        ...boot.profile,
-        fullName: currentAdminOverride?.fullName || boot.profile.fullName || activeUser.fullName,
-        studentId: currentAdminOverride?.studentId || boot.profile.studentId || activeUser.studentId,
-        score:
-          typeof currentAdminOverride?.score === 'number'
-            ? currentAdminOverride.score
-            : boot.profile.score ?? activeUser.score ?? 0,
+        ...botProf,
+        firstName: botProf.firstName || activeUser.firstName || '',
+        lastName: botProf.lastName || activeUser.lastName || '',
+        fullName:
+          currentAdminOverride?.fullName ||
+          botProf.fullName ||
+          activeUser.fullName ||
+          'دانشجوی مهندسی صنایع',
+        studentId:
+          currentAdminOverride?.studentId ||
+          botProf.studentId ||
+          activeUser.studentId ||
+          '',
+        cohortYear:
+          (currentAdminOverride?.cohortYear as string | undefined) ||
+          botProf.cohortYear ||
+          activeUser.cohortYear ||
+          '۱۴۰۲',
+        verifiedTelegramPhone:
+          botProf.verifiedTelegramPhone || activeUser.verifiedTelegramPhone || '',
+        telegramUserId: resolvedTgId,
+        telegramUsername:
+          tgUsername || botProf.telegramUsername || activeUser.telegramUsername || '',
+        score: resolvedScore,
+        level: lvlInfo.level,
+        rankTitle: lvlInfo.rankTitle,
         kycStatus: resolvedKyc,
-        onboardingCompleted: true,
+        avatar: onboardingDecision.resolvedAvatar || DEFAULT_PROFILE.avatar,
+        onboardingCompleted: !onboardingDecision.needsAvatarOnly,
       };
-      persistVerifiedProfile(serverProfile);
-      if (resolvedKyc === 'verified') {
-        setIsKycTestActive(false);
+
+      if (onboardingDecision.needsAvatarOnly) {
+        // Hydrate verified bot identity directly into app state and show ONLY the single-step avatar selector
+        const freshChecksum = computeStateChecksum(
+          hydratedProfile.score,
+          hydratedProfile.studentId,
+          hydratedProfile.level,
+          resolvedTgId
+        );
+        setUser(hydratedProfile);
+        setStateChecksum(freshChecksum);
+        setIsAvatarOnlyOnboarding(true);
+        setIsOnboardingOpen(true);
+      } else {
+        persistVerifiedProfile({
+          ...hydratedProfile,
+          avatar: onboardingDecision.resolvedAvatar,
+          onboardingCompleted: true,
+        });
+        setIsAvatarOnlyOnboarding(false);
+        setIsOnboardingOpen(false);
       }
-      setIsOnboardingOpen(false);
-    } else if ((currentAdminOverride?.kycStatus || latestServerKycStatusForCurrentUser) && activeUser.studentId) {
+    } else if (
+      (currentAdminOverride?.kycStatus || latestServerKycStatusForCurrentUser) &&
+      activeUser.studentId
+    ) {
       const nextKyc = currentAdminOverride?.kycStatus || latestServerKycStatusForCurrentUser!;
       persistVerifiedProfile({
         ...activeUser,
         kycStatus: nextKyc,
       });
-      if (nextKyc === 'verified') {
+      if (nextKyc === 'verified' || nextKyc === 'pending_review') {
         setIsKycTestActive(false);
       }
     } else if (isInitialMount) {
@@ -1272,6 +1450,7 @@ export default function App() {
         if (localProfileParam) {
           persistVerifiedProfile(localProfileParam);
         }
+        setIsAvatarOnlyOnboarding(false);
         setIsOnboardingOpen(false);
       } else {
         setUser({
@@ -1280,6 +1459,7 @@ export default function App() {
           telegramUsername: tgUsername || '',
           onboardingCompleted: false,
         });
+        setIsAvatarOnlyOnboarding(false);
         setIsOnboardingOpen(true);
       }
     }
@@ -1523,6 +1703,49 @@ export default function App() {
         localStorage.setItem(STUDENTS_STORAGE_KEY, JSON.stringify(next));
         return next;
       });
+    }
+  };
+
+  const handleCompleteAvatarOnly = async (selectedAvatar: string) => {
+    const cleanAvatar = (selectedAvatar || '01_avatar_boy.png').trim();
+    const realTg = getRealTelegramUser();
+    const resolvedTgId =
+      realTg?.id ||
+      (user.telegramUserId && user.telegramUserId !== 'web-local-student'
+        ? user.telegramUserId
+        : 'web-local-student');
+    const scopedAvatarKey = getScopedStorageKey(
+      AVATAR_SELECTED_STORAGE_KEY,
+      resolvedTgId
+    );
+    try {
+      localStorage.setItem(scopedAvatarKey, cleanAvatar);
+      localStorage.setItem(AVATAR_SELECTED_STORAGE_KEY, cleanAvatar);
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    const updatedProfile: UserProfile = {
+      ...user,
+      avatar: cleanAvatar,
+      telegramUserId: resolvedTgId,
+      onboardingCompleted: true,
+    };
+
+    const nextChecksum = computeStateChecksum(
+      updatedProfile.score,
+      updatedProfile.studentId,
+      updatedProfile.level,
+      resolvedTgId
+    );
+
+    persistVerifiedProfile(updatedProfile);
+    setIsAvatarOnlyOnboarding(false);
+    setIsOnboardingOpen(false);
+
+    // Ensure avatar is synced even if studentId was not yet present in a pending_review bot profile
+    if (!updatedProfile.studentId) {
+      await syncUserProfileToBot(updatedProfile, allTickets, nextChecksum);
     }
   };
 
@@ -1803,7 +2026,7 @@ export default function App() {
   return (
     <PixelErrorBoundary onReset={handleResetErrorState}>
       <div
-        className={`min-h-screen w-full relative flex flex-col font-sans transition-colors duration-200 text-right ${
+        className={`min-h-screen w-full max-w-full overflow-x-hidden relative flex flex-col font-sans transition-colors duration-200 text-right ${
           themeMode === 'night'
             ? 'bg-[#101622] text-[#F6F1E7]'
             : 'bg-[#F6F1E7] text-[#14201B]'
@@ -1888,8 +2111,9 @@ export default function App() {
               localStorage.setItem(QUESTS_STORAGE_KEY, JSON.stringify(nextQuests));
             }}
             onUpdateAdmins={(nextAdmins) => {
-              setAdminsCatalog(nextAdmins);
-              localStorage.setItem(ADMINS_STORAGE_KEY, JSON.stringify(nextAdmins));
+              const safeAdmins = sanitizeAdminsForStorage(nextAdmins);
+              setAdminsCatalog(safeAdmins);
+              localStorage.setItem(ADMINS_STORAGE_KEY, JSON.stringify(safeAdmins));
             }}
             onUpdateFeatureFlags={(nextFlags) => {
               setFeatureFlags(nextFlags);
@@ -1902,6 +2126,10 @@ export default function App() {
             onUpdateReceipts={(nextReceipts) => {
               setReceiptsCatalog(nextReceipts);
               localStorage.setItem(RECEIPTS_STORAGE_KEY, JSON.stringify(nextReceipts));
+            }}
+            onUpdateDisputeTickets={(nextDisputes) => {
+              setDisputeTickets(nextDisputes);
+              localStorage.setItem(DISPUTE_TICKETS_STORAGE_KEY, JSON.stringify(nextDisputes));
             }}
             onUpdateTimers={(nextTimers) => {
               setTimersCatalog(nextTimers);
@@ -2008,7 +2236,7 @@ export default function App() {
               onAvatarStealthTap={handleStealthTapGesture}
             />
 
-            <main className="flex-1 w-full lg:max-w-6xl xl:max-w-7xl mx-auto lg:px-6 relative">
+            <main className="flex-1 w-full max-w-full min-w-0 overflow-x-hidden lg:max-w-6xl xl:max-w-7xl mx-auto lg:px-6 relative">
               {isBootstrapping && !user.studentId ? (
                 <div className="p-6 lg:py-20 max-w-md mx-auto flex flex-col items-center justify-center text-center gap-3">
                   <div className="w-12 h-12 rounded-2xl border-2 border-[#D4AB58] bg-[#354B40]/30 flex items-center justify-center animate-pulse">
@@ -2039,6 +2267,8 @@ export default function App() {
                       announcements={announcementsCatalog}
                       channelUrl={officialChannelUrl}
                       featuredEvent={activeFeaturedEvent}
+                      userTickets={currentStudentTickets}
+                      receipts={receiptsCatalog}
                       realStudents={studentsCatalog}
                       serverReferralStats={serverReferralStats}
                       onToggleTheme={handleToggleTheme}
@@ -2053,7 +2283,6 @@ export default function App() {
                       onOpenRemindersModal={() => setIsRemindersModalOpen(true)}
                       onOpenSupportModal={() => setIsSupportModalOpen(true)}
                       onOpenCurriculumModal={() => setIsCurriculumModalOpen(true)}
-                      onOpenAiModal={() => setIsAiModalOpen(true)}
                       onStealthTap={handleStealthTapGesture}
                       onOpenEventDetails={(clickedEventId) => {
                         if (!featureFlags.eventsRegistrationEnabled) {
@@ -2078,6 +2307,9 @@ export default function App() {
                     <EventsTab
                       themeMode={themeMode}
                       events={eventsCatalog}
+                      user={user}
+                      userTickets={currentStudentTickets}
+                      receipts={receiptsCatalog}
                       registrationEnabled={featureFlags.eventsRegistrationEnabled}
                       onBackToHome={() => setActiveTab('home')}
                       onSelectEventForCheckout={(event) =>
@@ -2190,11 +2422,11 @@ export default function App() {
 
         {!isAdminPanelOpen &&
           !isVisualEditMode &&
+          !isOnboardingOpen &&
           !isMasterAdminTelegramUser(user.telegramUserId) &&
           !isProtectedMasterAccount(user) &&
-          (user.kycStatus === 'required' ||
-            user.kycStatus === 'kyc_locked' ||
-            user.kycStatus === 'pending_review' ||
+          ((!isBotPreRegistered &&
+            (user.kycStatus === 'required' || user.kycStatus === 'kyc_locked')) ||
             isKycTestActive) && (
             <KycLockOverlay
               status={
@@ -2216,6 +2448,7 @@ export default function App() {
           isOpen={isAdminVaultOpen}
           onClose={() => setIsAdminVaultOpen(false)}
           admins={adminsCatalog}
+          profileTelegramId={user.telegramUserId}
           onUnlockSuccess={(matchedAdmin) => {
             setAuthenticatedAdmin(matchedAdmin || null);
             setAdminInitialModule(1);
@@ -2227,13 +2460,18 @@ export default function App() {
 
         <OnboardingModal
           isOpen={isOnboardingOpen && !isAdminPanelOpen && !isAdminVaultOpen && !isVisualEditMode}
-          onClose={() => setIsOnboardingOpen(false)}
+          onClose={() => {
+            setIsOnboardingOpen(false);
+            setIsAvatarOnlyOnboarding(false);
+          }}
           onComplete={handleUpdateProfile}
           currentProfile={user}
           themeMode={themeMode}
           studentAvatars={avatarsCatalog}
           existingStudents={studentsCatalog}
           onRefreshFromServer={refreshFromServer}
+          avatarOnlyMode={isAvatarOnlyOnboarding}
+          onCompleteAvatarOnly={handleCompleteAvatarOnly}
           onDisputeSubmitted={(ticket) => {
             setDisputeTickets((prev) => {
               const next = [ticket, ...(Array.isArray(prev) ? prev : [])];
@@ -2261,14 +2499,32 @@ export default function App() {
           themeMode={themeMode}
           studentCohortYear={user.cohortYear}
           chartEnabled={featureFlags.chartEnabled !== false}
+          telegramId={user.telegramUserId || user.id}
+          passedCourseIds={chartProgressIds}
+          onUpdatePassedCourseIds={(nextIds) => {
+            const clean = saveStoredChartProgress(nextIds);
+            setChartProgressIds(clean);
+          }}
+          professors={professorsCatalog}
+          onOpenProfessorSchedule={(profId) => {
+            setIsCurriculumModalOpen(false);
+            setDeepLinkProfessorId(profId);
+            setIsProfessorsModalOpen(true);
+          }}
         />
 
         <ProfessorsModal
           isOpen={isProfessorsModalOpen}
-          onClose={() => setIsProfessorsModalOpen(false)}
+          onClose={() => {
+            setIsProfessorsModalOpen(false);
+            setDeepLinkProfessorId(null);
+          }}
           themeMode={themeMode}
           professors={professorsCatalog}
           professorsDirectoryEnabled={featureFlags.professorsDirectoryEnabled}
+          showVroomButton={botConfig.showVroomButton !== false}
+          initialProfessorId={deepLinkProfessorId}
+          onClearInitialProfessor={() => setDeepLinkProfessorId(null)}
         />
 
         <RemindersModal
@@ -2294,28 +2550,10 @@ export default function App() {
           onTriggerStealthAdmin={() => setIsAdminVaultOpen(true)}
         />
 
-        <EventDetailsModal
-          eventId={selectedEventId}
-          isOpen={!!selectedEventId}
-          onClose={() => setSelectedEventId(null)}
-          themeMode={themeMode}
-          onRegistered={() => {
-            handleUpdateProfile({
-              score: user.score + 50,
-            });
-          }}
-        />
-
-        <LootiAiModal
-          isOpen={isAiModalOpen}
-          onClose={() => setIsAiModalOpen(false)}
-          user={user}
-          themeMode={themeMode}
-        />
-
         <VisualTextEditorOverlay
           uiTexts={uiTexts}
           isVisualEditMode={isVisualEditMode}
+          themeMode={themeMode}
           adminTelegramId={authenticatedAdmin?.telegramId || user.telegramUserId}
           onUpdateUiTexts={(nextUiTexts) => {
             setUiTexts(nextUiTexts);

@@ -18,9 +18,12 @@ import {
 } from '../../types';
 import {
   calculateFinalPayable,
+  findPendingWorkshopReceipt,
   formatToman,
   generateTicketPayload,
+  hasActiveWorkshopTicket,
   isEventCapacityFull,
+  markLocalWorkshopReceiptPending,
   normalizeEvent,
   resolveEventDiscountRule,
 } from '../../utils/events';
@@ -133,16 +136,14 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
   const activeCardHolder = (botConfig?.cardHolder || storedConfig.cardHolder || 'انجمن علمی مهندسی صنایع').trim();
 
   // Fix 1-3: Check if student already has an active ticket or a pending receipt for this workshop
-  const alreadyHasTicket = userTickets.some(
-    (t) => t.eventId === event.id && (!t.studentId || t.studentId === user.studentId)
+  const alreadyHasTicket = hasActiveWorkshopTicket(event, user, userTickets);
+  const existingPendingReceipt = findPendingWorkshopReceipt(
+    event,
+    user,
+    receipts,
+    userTickets
   );
-  const alreadyHasPendingReceipt = receipts.some(
-    (r) =>
-      (r.eventId === event.id || r.eventTitle === event.title) &&
-      r.studentId === user.studentId &&
-      r.status === 'pending' &&
-      (r.type === 'receipt' || r.type === 'payment_receipt')
-  );
+  const alreadyHasPendingReceipt = Boolean(existingPendingReceipt);
   const isDuplicateRegistration = alreadyHasTicket || alreadyHasPendingReceipt;
 
   // Fix 1-4: Unused Lootbox Vouchers
@@ -259,26 +260,28 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
       // Fix 1-1: If finalPrice > 0, DO NOT issue QR ticket or award rewardPoints before admin approval!
       if (finalPrice > 0) {
         const receiptItemId = `rcp-${Date.now()}`;
+        const newReceiptItem: AdminReceiptItem = {
+          id: receiptItemId,
+          studentId: user.studentId,
+          studentName: user.fullName,
+          telegramUserId: user.telegramUserId,
+          cohortYear: user.cohortYear,
+          type: 'payment_receipt',
+          title: `فیش ثبت‌نام ${event.title}`,
+          eventId: event.id,
+          eventTitle: event.title,
+          amount: finalPrice,
+          amountTomans: finalPrice,
+          trackingCode,
+          submittedAt: 'همین الان',
+          status: 'pending',
+          imageUrl: receiptDataUrl || undefined,
+          receiptImageUrl: receiptDataUrl || undefined,
+          imageBase64: receiptDataUrl || undefined,
+        };
+        markLocalWorkshopReceiptPending(newReceiptItem, event, user);
         if (onSubmitReceipt) {
-          onSubmitReceipt({
-            id: receiptItemId,
-            studentId: user.studentId,
-            studentName: user.fullName,
-            telegramUserId: user.telegramUserId,
-            cohortYear: user.cohortYear,
-            type: 'payment_receipt',
-            title: `فیش ثبت‌نام ${event.title}`,
-            eventId: event.id,
-            eventTitle: event.title,
-            amount: finalPrice,
-            amountTomans: finalPrice,
-            trackingCode,
-            submittedAt: 'همین الان',
-            status: 'pending',
-            imageUrl: receiptDataUrl || undefined,
-            receiptImageUrl: receiptDataUrl || undefined,
-            imageBase64: receiptDataUrl || undefined,
-          });
+          onSubmitReceipt(newReceiptItem);
         }
 
         // Push the compressed Base64 JPEG receipt to the Telegram Bot (`POST /api/miniapp/upload-receipt`)
@@ -414,21 +417,35 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
 
         {step === 'checkout' ? (
           <div className="space-y-4">
-            {/* Fix 1-3: Duplicate Registration Guard Banner */}
+            {/* Fix 1-3: Duplicate Registration / Pending Receipt Guard Banner */}
             {isDuplicateRegistration && (
-              <div className="p-3.5 rounded-2xl bg-amber-500/15 border-2 border-amber-500/50 text-amber-300 text-xs font-extrabold space-y-1">
+              <div className="p-4 rounded-2xl bg-amber-500/15 border-2 border-amber-500/60 text-amber-300 text-xs font-extrabold space-y-1.5 shadow-lg">
                 {alreadyHasTicket ? (
                   <>
-                    <div>✅ شما قبلاً در این کارگاه ثبت‌نام کرده‌اید و بلیط فعال دارید!</div>
-                    <div className="text-[11px] opacity-85 font-normal">
+                    <div className="text-sm font-black text-emerald-400">
+                      ✅ شما قبلاً در این کارگاه ثبت‌نام کرده‌اید و بلیط فعال دارید!
+                    </div>
+                    <div className="text-[11px] opacity-90 font-bold leading-relaxed">
                       بلیط QR شما در تب «پروفایل ← بلیط‌های من» در دسترس است و امکان ثبت‌نام تکراری وجود ندارد.
                     </div>
                   </>
                 ) : (
                   <>
-                    <div>⏳ فیش واریزی شما برای این کارگاه در انتظار بررسی و تایید ادمین است!</div>
-                    <div className="text-[11px] opacity-85 font-normal">
-                      پس از بررسی و تایید فیش توسط ادمین در کارتابل مالی، بلیط QR و امتیاز کارگاه برای شما صادر خواهد شد.
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-black text-amber-300">
+                        ⏳ در حال بررسی فیش واریزی
+                      </span>
+                      {existingPendingReceipt?.trackingCode && (
+                        <span
+                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-black/40 border border-amber-500/40 text-[#D4AB58]"
+                          dir="ltr"
+                        >
+                          {existingPendingReceipt.trackingCode}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] opacity-90 font-bold leading-relaxed">
+                      فیش واریزی شما برای این کارگاه ارسال شده و هم‌اکنون در حال بررسی توسط ادمین است. تا زمان بررسی و تعیین وضعیت فیش فعلی، امکان ارسال مجدد فیش وجود ندارد.
                     </div>
                   </>
                 )}
@@ -510,8 +527,8 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
               </div>
             </div>
 
-            {/* Point Discount Slider (Controlled per-workshop & globally by Admin) */}
-            {effectiveRule.enabled && (
+            {/* Point Discount Slider (Hidden if already registered or receipt is pending review) */}
+            {!isDuplicateRegistration && effectiveRule.enabled && (
               <div className="p-4 rounded-2xl bg-gradient-to-r from-[#1A2624] to-[#162A35] border-2 border-[#D4AB58]/60 text-[#F6F1E7] space-y-3 shadow-lg">
                 <div className="flex items-center justify-between gap-2 flex-wrap text-xs font-black">
                   <span className="text-[#D4AB58] flex items-center gap-1.5">
@@ -585,8 +602,8 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
               </div>
             )}
 
-            {/* Fix 1-4: Lootbox Discount Vouchers Selector */}
-            {event.basePrice > 0 && unusedVouchers.length > 0 && (
+            {/* Fix 1-4: Lootbox Discount Vouchers Selector (Hidden if already registered or receipt is pending review) */}
+            {!isDuplicateRegistration && event.basePrice > 0 && unusedVouchers.length > 0 && (
               <div
                 className={`p-3.5 rounded-2xl border space-y-2 text-xs ${
                   isNight ? 'bg-white/5 border-white/10' : 'bg-[#FFFFFF] border-[#C8BFA8]'
@@ -678,8 +695,8 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
               </div>
             </div>
 
-            {/* Bank Card info if price > 0 (Fix 1-2: Dynamic Card Number & Holder) */}
-            {finalPrice > 0 && (
+            {/* Bank Card & Receipt Upload (Strictly hidden when receipt is already pending review or ticket is issued!) */}
+            {finalPrice > 0 && !isDuplicateRegistration && (
               <div
                 className={`p-3.5 rounded-2xl border space-y-2.5 ${
                   isNight ? 'bg-white/5 border-white/10' : 'bg-[#FFFFFF] border-[#C8BFA8]'
@@ -703,7 +720,11 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
                 </div>
 
                 <div
-                  className="p-2.5 rounded-xl bg-[#101622] border border-white/10 text-center font-mono text-sm tracking-widest text-[#D4AB58]"
+                  className={`p-2.5 rounded-xl border text-center font-mono text-sm tracking-widest ${
+                    isNight
+                      ? 'bg-[#101622] border-white/10 text-[#D4AB58]'
+                      : 'bg-[#FAF7F0] border-[#C8BFA8] text-[#8F6B24] font-black'
+                  }`}
                   dir="ltr"
                 >
                   {formattedCardNumber}
@@ -734,9 +755,19 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
                       <span>انتخاب تصویر فیش واریزی از گالری (الزامی)</span>
                     </button>
                   ) : (
-                    <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-700/60 flex items-center justify-between text-xs text-emerald-300">
+                    <div
+                      className={`p-2.5 rounded-xl border flex items-center justify-between text-xs ${
+                        isNight
+                          ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-300'
+                          : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                      }`}
+                    >
                       <span className="flex items-center gap-1.5 font-bold">
-                        <FileCheck className="w-4 h-4 text-emerald-400" />
+                        <FileCheck
+                          className={`w-4 h-4 shrink-0 ${
+                            isNight ? 'text-emerald-400' : 'text-emerald-600'
+                          }`}
+                        />
                         فیش واریزی پیوست گردید (آماده ارسال برای بررسی ادمین)
                       </span>
                       <button
@@ -744,7 +775,9 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
                           setReceiptUploaded(false);
                           setReceiptDataUrl('');
                         }}
-                        className="text-[10px] underline hover:opacity-80 text-zinc-300 cursor-pointer"
+                        className={`text-[10px] underline hover:opacity-80 cursor-pointer shrink-0 font-bold ${
+                          isNight ? 'text-zinc-300' : 'text-[#3D5249]'
+                        }`}
                       >
                         تغییر فیش
                       </button>
@@ -755,17 +788,7 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
             )}
 
             <div className="pt-2">
-              {isFull ? (
-                <PushButton
-                  variant="secondary"
-                  size="lg"
-                  fullWidth
-                  disabled
-                  onClick={() => playError()}
-                >
-                  🔒 تکمیل ظرفیت
-                </PushButton>
-              ) : isDuplicateRegistration ? (
+              {isDuplicateRegistration ? (
                 <PushButton
                   variant="secondary"
                   size="lg"
@@ -775,7 +798,17 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
                 >
                   {alreadyHasTicket
                     ? '✅ قبلاً در این کارگاه ثبت‌نام کرده‌اید'
-                    : '⏳ فیش شما در انتظار بررسی ادمین است'}
+                    : '⏳ در حال بررسی فیش واریزی'}
+                </PushButton>
+              ) : isFull ? (
+                <PushButton
+                  variant="secondary"
+                  size="lg"
+                  fullWidth
+                  disabled
+                  onClick={() => playError()}
+                >
+                  🔒 تکمیل ظرفیت
                 </PushButton>
               ) : (
                 <PushButton
@@ -797,35 +830,75 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
         ) : step === 'pending_approval' ? (
           /* STEP 2A: PAID WORKSHOP RECEIPT SUBMITTED -> WAITING FOR ADMIN APPROVAL */
           <div className="space-y-4 animate-fade-in text-center py-2">
-            <div className="rounded-3xl border-2 border-amber-500/60 bg-gradient-to-br from-[#1C2826] via-[#1A2424] to-[#122020] p-5 shadow-2xl space-y-3 text-right text-[#F6F1E7]">
-              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+            <div
+              className={`rounded-3xl border-2 p-5 shadow-xl space-y-3 text-right ${
+                isNight
+                  ? 'border-amber-500/60 bg-gradient-to-br from-[#1C2826] via-[#1A2424] to-[#122020] text-[#F6F1E7]'
+                  : 'border-amber-500/70 bg-gradient-to-br from-[#FFFDF7] via-[#FAF7F0] to-[#F3ECDC] text-[#14201B]'
+              }`}
+            >
+              <div
+                className={`flex items-center justify-between border-b pb-3 ${
+                  isNight ? 'border-white/10' : 'border-[#C8BFA8]'
+                }`}
+              >
                 <div className="flex items-center gap-2.5">
                   <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-lg">
                     ⏳
                   </div>
                   <div>
-                    <span className="text-[11px] text-amber-400 font-black block">
+                    <span
+                      className={`text-[11px] font-black block ${
+                        isNight ? 'text-amber-400' : 'text-amber-700'
+                      }`}
+                    >
                       ⏳ در انتظار بررسی و تایید فیش توسط ادمین
                     </span>
-                    <h4 className="font-black text-sm text-[#F6F1E7]">{event.title}</h4>
+                    <h4
+                      className={`font-black text-sm ${
+                        isNight ? 'text-[#F6F1E7]' : 'text-[#14201B]'
+                      }`}
+                    >
+                      {event.title}
+                    </h4>
                   </div>
                 </div>
                 {pendingTrackingCode && (
-                  <span className="text-[10px] font-mono text-[#D4AB58] px-2 py-0.5 rounded bg-black/40 border border-[#D4AB58]/30">
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                      isNight
+                        ? 'text-[#D4AB58] bg-black/40 border-[#D4AB58]/30'
+                        : 'text-[#8F6B24] bg-[#EAE3D2] border-[#C8BFA8] font-bold'
+                    }`}
+                  >
                     {pendingTrackingCode}
                   </span>
                 )}
               </div>
 
-              <p className="text-xs leading-relaxed text-[#E2ECE7]">
+              <p
+                className={`text-xs leading-relaxed ${
+                  isNight ? 'text-[#E2ECE7]' : 'text-[#2D443B]'
+                }`}
+              >
                 تصویر فیش واریزی شما به مبلغ{' '}
-                <span className="font-black text-[#D4AB58]">
+                <span
+                  className={`font-black ${
+                    isNight ? 'text-[#D4AB58]' : 'text-[#8F6B24]'
+                  }`}
+                >
                   {finalPrice.toLocaleString('fa-IR')} تومان
                 </span>{' '}
                 با موفقیت به کارتابل مدیریت و ربات تلگرام ارسال گردید.
               </p>
 
-              <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 font-bold leading-relaxed">
+              <div
+                className={`p-3 rounded-2xl border text-[11px] font-bold leading-relaxed ${
+                  isNight
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                    : 'bg-amber-50 border-amber-300 text-amber-900'
+                }`}
+              >
                 📌 بلیط الکترونیکی QR و امتیاز شرکت در کارگاه (+{event.rewardPoints} الماس) بلافاصله پس از بررسی و تایید فیش توسط ادمین در بخش ۲ صادر شده و به چت تلگرام و پروفایل شما ارسال می‌گردد.
               </div>
             </div>
@@ -838,11 +911,29 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
           /* STEP 2B: FREE / 100% DISCOUNT -> 100% REAL SCANNABLE QR TICKET */
           generatedTicket && (
             <div className="space-y-4 animate-fade-in text-center">
-              <div className="rounded-3xl border-2 border-[#D4AB58] bg-gradient-to-br from-[#1C2826] via-[#1A2424] to-[#122020] p-5 shadow-2xl space-y-4 text-right relative overflow-hidden text-[#F6F1E7]">
-                <div className="absolute top-1/2 -left-3 w-6 h-6 rounded-full bg-[#141C24] border-r-2 border-[#D4AB58]" />
-                <div className="absolute top-1/2 -right-3 w-6 h-6 rounded-full bg-[#141C24] border-l-2 border-[#D4AB58]" />
+              <div
+                className={`rounded-3xl border-2 border-[#D4AB58] p-5 shadow-xl space-y-4 text-right relative overflow-hidden ${
+                  isNight
+                    ? 'bg-gradient-to-br from-[#1C2826] via-[#1A2424] to-[#122020] text-[#F6F1E7]'
+                    : 'bg-gradient-to-br from-[#FFFDF7] via-[#FAF7F0] to-[#F3ECDC] text-[#14201B]'
+                }`}
+              >
+                <div
+                  className={`absolute top-1/2 -left-3 w-6 h-6 rounded-full border-r-2 border-[#D4AB58] ${
+                    isNight ? 'bg-[#141C24]' : 'bg-[#F4EFE4]'
+                  }`}
+                />
+                <div
+                  className={`absolute top-1/2 -right-3 w-6 h-6 rounded-full border-l-2 border-[#D4AB58] ${
+                    isNight ? 'bg-[#141C24]' : 'bg-[#F4EFE4]'
+                  }`}
+                />
 
-                <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div
+                  className={`flex items-center justify-between border-b pb-3 ${
+                    isNight ? 'border-white/10' : 'border-[#C8BFA8]'
+                  }`}
+                >
                   <div className="flex items-center gap-2">
                     <div className="w-10 h-10 rounded-xl bg-[#D4AB58]/20 border border-[#D4AB58]/40 p-1 flex items-center justify-center">
                       <PixelImage
@@ -852,26 +943,46 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
                       />
                     </div>
                     <div>
-                      <span className="text-[10px] text-emerald-400 font-bold block">
+                      <span
+                        className={`text-[10px] font-bold block ${
+                          isNight ? 'text-emerald-400' : 'text-emerald-700'
+                        }`}
+                      >
                         بلیط رسمی با بارکد QR استاندارد قابل اسکن
                       </span>
-                      <h4 className="font-black text-sm text-[#F6F1E7]">
+                      <h4
+                        className={`font-black text-sm ${
+                          isNight ? 'text-[#F6F1E7]' : 'text-[#14201B]'
+                        }`}
+                      >
                         {generatedTicket.eventTitle}
                       </h4>
                     </div>
                   </div>
-                  <span className="text-[10px] font-mono text-[#D4AB58] px-2 py-0.5 rounded bg-black/40 border border-[#D4AB58]/30">
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                      isNight
+                        ? 'text-[#D4AB58] bg-black/40 border-[#D4AB58]/30'
+                        : 'text-[#8F6B24] bg-[#EAE3D2] border-[#C8BFA8] font-bold'
+                    }`}
+                  >
                     {generatedTicket.trackingCode}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div>
-                    <span className="opacity-60 block text-[10px]">دانشجو:</span>
-                    <span className="font-bold text-[#D4AB58]">{generatedTicket.studentName}</span>
+                    <span className="opacity-65 block text-[10px]">دانشجو:</span>
+                    <span
+                      className={`font-bold ${
+                        isNight ? 'text-[#D4AB58]' : 'text-[#8F6B24]'
+                      }`}
+                    >
+                      {generatedTicket.studentName}
+                    </span>
                   </div>
                   <div>
-                    <span className="opacity-60 block text-[10px]">شماره دانشجویی:</span>
+                    <span className="opacity-65 block text-[10px]">شماره دانشجویی:</span>
                     <span className="font-mono font-bold">{generatedTicket.studentId}</span>
                   </div>
                   <div className="flex items-center gap-1 opacity-80">
@@ -889,17 +1000,30 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
                 </div>
 
                 {/* 100% Real Scannable ISO/IEC 18004 QR Code + PNG Download */}
-                <div className="pt-3 border-t border-dashed border-white/20 flex flex-col items-center justify-center space-y-2">
+                <div
+                  className={`pt-3 border-t border-dashed flex flex-col items-center justify-center space-y-2 ${
+                    isNight ? 'border-white/20' : 'border-[#C8BFA8]'
+                  }`}
+                >
                   <RealQrCode
                     payload={generatedTicket.qrPayload}
                     size={136}
                     showDownload
                     downloadFilename={`ie-ticket-${generatedTicket.trackingCode}`}
                   />
-                  <div className="text-[10px] text-zinc-400 font-mono tracking-wider break-all text-center" dir="ltr">
+                  <div
+                    className={`text-[10px] font-mono tracking-wider break-all text-center ${
+                      isNight ? 'text-zinc-400' : 'text-[#4A5E55]'
+                    }`}
+                    dir="ltr"
+                  >
                     {generatedTicket.qrPayload}
                   </div>
-                  <span className="text-[10px] text-emerald-400 font-bold">
+                  <span
+                    className={`text-[10px] font-bold ${
+                      isNight ? 'text-emerald-400' : 'text-emerald-700'
+                    }`}
+                  >
                     ✨ این عکس QR واقعی است و با اسکنر دوربین یا آپلود عکس در پنل ادمین اسکن می‌شود!
                   </span>
                 </div>

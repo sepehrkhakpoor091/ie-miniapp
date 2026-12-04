@@ -6,10 +6,20 @@
  */
 
 import React, { useState } from 'react';
-import { EventCategory, EventItem, EventSortOption, ThemeMode } from '../../types';
+import {
+  AdminReceiptItem,
+  EventCategory,
+  EventItem,
+  EventSortOption,
+  ThemeMode,
+  TicketRecord,
+  UserProfile,
+} from '../../types';
 import {
   EVENTS_DATA,
   filterAndSortEvents,
+  findPendingWorkshopReceipt,
+  hasActiveWorkshopTicket,
   isEventCapacityFull,
   normalizeEvent,
   normalizeEventsList,
@@ -22,6 +32,9 @@ import { ChevronRight, Filter, Search, X } from 'lucide-react';
 interface EventsTabProps {
   themeMode: ThemeMode;
   events?: EventItem[];
+  user?: UserProfile;
+  userTickets?: TicketRecord[];
+  receipts?: AdminReceiptItem[];
   registrationEnabled?: boolean;
   onBackToHome: () => void;
   onSelectEventForCheckout: (event: EventItem) => void;
@@ -38,6 +51,9 @@ const CATEGORIES: { id: EventCategory; label: string }[] = [
 export const EventsTab: React.FC<EventsTabProps> = ({
   themeMode,
   events = EVENTS_DATA,
+  user,
+  userTickets = [],
+  receipts = [],
   registrationEnabled = true,
   onBackToHome,
   onSelectEventForCheckout,
@@ -188,12 +204,24 @@ export const EventsTab: React.FC<EventsTabProps> = ({
             {(displayedEvents || []).map((rawEvent, index) => {
               const event = normalizeEvent(rawEvent, index);
               const isFull = isEventCapacityFull(event);
+              const alreadyRegistered = hasActiveWorkshopTicket(
+                event,
+                user,
+                userTickets
+              );
+              const pendingReceipt = findPendingWorkshopReceipt(
+                event,
+                user,
+                receipts,
+                userTickets
+              );
+              const isPendingReview = Boolean(pendingReceipt);
 
               return (
                 <div
                   key={event.id}
                   onClick={() => {
-                    if (isFull) {
+                    if (isFull && !alreadyRegistered && !isPendingReview) {
                       playError();
                       return;
                     }
@@ -202,7 +230,9 @@ export const EventsTab: React.FC<EventsTabProps> = ({
                   }}
                   style={{ animationDelay: `${index * 60}ms` }}
                   className={`rounded-2xl p-3.5 border-2 border-b-[4px] transition-all duration-150 flex items-center gap-3.5 shadow-md ${
-                    isFull ? 'cursor-not-allowed opacity-90' : 'cursor-pointer'
+                    isFull && !alreadyRegistered && !isPendingReview
+                      ? 'cursor-not-allowed opacity-90'
+                      : 'cursor-pointer'
                   } ${
                     isNight
                       ? 'bg-[#1A2424] border-[#2C3E4C] border-b-[#141C1C] text-[#F6F1E7]'
@@ -238,9 +268,33 @@ export const EventsTab: React.FC<EventsTabProps> = ({
                       </div>
                     </div>
 
-                    {/* 3D Pushable Register Button (or 🔒 تکمیل ظرفیت when full) */}
+                    {/* 3D Pushable Register Button (or Pending Receipt / Registered / Full status) */}
                     <div className="flex justify-end pt-1">
-                      {isFull ? (
+                      {alreadyRegistered ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            playTick();
+                            onSelectEventForCheckout(event);
+                          }}
+                          className="rounded-full py-1 px-3.5 text-[11px] font-black bg-emerald-700/90 text-emerald-100 border border-emerald-400/50 cursor-pointer"
+                        >
+                          ✅ ثبت‌نام شده
+                        </button>
+                      ) : isPendingReview ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            playTick();
+                            onSelectEventForCheckout(event);
+                          }}
+                          className="rounded-full py-1 px-3.5 text-[11px] font-black bg-amber-500/25 text-amber-300 border border-amber-500/50 cursor-pointer"
+                        >
+                          ⏳ در حال بررسی فیش واریزی
+                        </button>
+                      ) : isFull ? (
                         <button
                           type="button"
                           disabled

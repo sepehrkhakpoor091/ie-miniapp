@@ -4,8 +4,16 @@
  * Pure Logic for Events, Pricing, Points Discounts, and Signed QR Tickets
  */
 
-import { DiscountRuleConfig, EventCategory, EventItem, EventSortOption } from '../types';
-import { computeSignatureHash } from './security';
+import {
+  AdminReceiptItem,
+  DiscountRuleConfig,
+  EventCategory,
+  EventItem,
+  EventSortOption,
+  TicketRecord,
+  UserProfile,
+} from '../types';
+import { computeSignatureHash, safeJsonParse } from './security';
 
 export const DEFAULT_EVENT_SYLLABUS: string[] = [
   'آشنایی با مفاهیم پایه و استانداردهای مهندسی صنایع',
@@ -785,3 +793,204 @@ export function filterAndSortEvents(
 
   return sorted;
 }
+
+const LOCAL_PENDING_RECEIPTS_KEY = 'ie_pending_workshop_receipts_v1';
+
+function buildPendingReceiptScopeKey(
+  event?: Partial<EventItem> | null,
+  user?: Partial<UserProfile> | null
+): string {
+  const evKey = String(event?.id || event?.title || '').trim();
+  const userKey = String(
+    user?.studentId || user?.telegramUserId || user?.id || 'local'
+  ).trim();
+  if (!evKey || !userKey) return '';
+  return `${userKey}::${evKey}`;
+}
+
+export function markLocalWorkshopReceiptPending(
+  receipt: AdminReceiptItem,
+  event?: Partial<EventItem> | null,
+  user?: Partial<UserProfile> | null
+): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const key = buildPendingReceiptScopeKey(
+      event || { id: receipt.eventId, title: receipt.eventTitle || receipt.title },
+      user || {
+        studentId: receipt.studentId,
+        telegramUserId: receipt.telegramUserId,
+      }
+    );
+    if (!key) return;
+    const map = safeJsonParse<Record<string, AdminReceiptItem>>(
+      window.localStorage.getItem(LOCAL_PENDING_RECEIPTS_KEY),
+      {}
+    );
+    map[key] = { ...receipt, status: 'pending' };
+    window.localStorage.setItem(LOCAL_PENDING_RECEIPTS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function clearLocalWorkshopReceiptPending(
+  event?: Partial<EventItem> | null,
+  user?: Partial<UserProfile> | null
+): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const key = buildPendingReceiptScopeKey(event, user);
+    if (!key) return;
+    const map = safeJsonParse<Record<string, AdminReceiptItem>>(
+      window.localStorage.getItem(LOCAL_PENDING_RECEIPTS_KEY),
+      {}
+    );
+    if (map[key]) {
+      delete map[key];
+      window.localStorage.setItem(LOCAL_PENDING_RECEIPTS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
+/**
+ * Checks if a receipt record belongs to the given student and workshop/event.
+ */
+export function doesReceiptMatchEventAndUser(
+  r: Partial<AdminReceiptItem> | null | undefined,
+  event: Partial<EventItem> | null | undefined,
+  user?: Partial<UserProfile> | null
+): boolean {
+  if (!r || !event) return false;
+  if (r.type === 'kyc' || r.type === 'student_card') return false;
+
+  const cleanEventId = String(event.id || '').trim();
+  const cleanEventTitle = String(event.title || '').trim();
+  const rEventId = String(r.eventId || '').trim();
+  const rEventTitle = String(r.eventTitle || '').trim();
+  const rTitle = String(r.title || '').trim();
+
+  const matchesEvent =
+    (Boolean(cleanEventId) && Boolean(rEventId) && rEventId === cleanEventId) ||
+    (Boolean(cleanEventTitle) &&
+      ((Boolean(rEventTitle) &&
+        (rEventTitle === cleanEventTitle ||
+          rEventTitle.includes(cleanEventTitle) ||
+          cleanEventTitle.includes(rEventTitle))) ||
+        (Boolean(rTitle) &&
+          (rTitle === cleanEventTitle ||
+            rTitle.includes(cleanEventTitle)))));
+
+  if (!matchesEvent) return false;
+
+  if (!user) return true;
+  const cleanUserStuId = String(user.studentId || '').trim();
+  const cleanUserTgId = String(user.telegramUserId || '').trim();
+  const cleanUserId = String(user.id || '').trim();
+
+  const rStuId = String(r.studentId || '').trim();
+  const rTgId = String(r.telegramUserId || r.userId || '').trim();
+
+  if (cleanUserStuId && rStuId && cleanUserStuId === rStuId) return true;
+  if (
+    cleanUserTgId &&
+    cleanUserTgId !== 'web-local-student' &&
+    rTgId &&
+    cleanUserTgId === rTgId
+  ) {
+    return true;
+  }
+  if (cleanUserId && rTgId && cleanUserId === rTgId) return true;
+  if (!rStuId && !rTgId) return true;
+
+  return false;
+}
+
+/**
+ * Returns true if the student already has an issued QR ticket for this workshop.
+ */
+export function hasActiveWorkshopTicket(
+  event: Partial<EventItem> | null | undefined,
+  user: Partial<UserProfile> | null | undefined,
+  userTickets: TicketRecord[] = []
+): boolean {
+  if (!event) return false;
+  const cleanEventId = String(event.id || '').trim();
+  const cleanEventTitle = String(event.title || '').trim();
+  const cleanStuId = String(user?.studentId || '').trim();
+
+  return (Array.isArray(userTickets) ? userTickets : []).some((t) => {
+    if (!t) return false;
+    const matchesEv =
+      (cleanEventId && t.eventId === cleanEventId) ||
+      (cleanEventTitle && t.eventTitle === cleanEventTitle);
+    if (!matchesEv) return false;
+    if (!cleanStuId || !t.studentId) return true;
+    return String(t.studentId).trim() === cleanStuId;
+  });
+}
+
+/**
+ * Finds an active pending payment receipt (`status === 'pending'`) for the given workshop and student.
+ * If the receipt was later approved or rejected by an admin, clears the local pending lock and returns undefined.
+ */
+export function findPendingWorkshopReceipt(
+  event: Partial<EventItem> | null | undefined,
+  user: Partial<UserProfile> | null | undefined,
+  receipts: AdminReceiptItem[] = [],
+  userTickets: TicketRecord[] = []
+): AdminReceiptItem | undefined {
+  if (!event) return undefined;
+
+  // If student already has an issued ticket for this workshop, receipt is no longer pending
+  if (hasActiveWorkshopTicket(event, user, userTickets)) {
+    clearLocalWorkshopReceiptPending(event, user);
+    return undefined;
+  }
+
+  const safeReceipts = Array.isArray(receipts) ? receipts : [];
+  const matchingReceipts = safeReceipts.filter((r) =>
+    doesReceiptMatchEventAndUser(r, event, user)
+  );
+
+  // If there is a pending receipt in the catalog, return it
+  const pendingInCatalog = matchingReceipts.find(
+    (r) => !r.status || r.status === 'pending'
+  );
+  if (pendingInCatalog) {
+    return pendingInCatalog;
+  }
+
+  // If the catalog explicitly has a decided (approved/rejected) receipt and NO pending receipt, clear local lock
+  if (
+    matchingReceipts.some(
+      (r) => r.status === 'approved' || r.status === 'rejected'
+    )
+  ) {
+    clearLocalWorkshopReceiptPending(event, user);
+    return undefined;
+  }
+
+  // Check local pending receipts storage fallback (survives server bootstrap when non-admin bootstrap omits pendingApprovals)
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const key = buildPendingReceiptScopeKey(event, user);
+      if (key) {
+        const map = safeJsonParse<Record<string, AdminReceiptItem>>(
+          window.localStorage.getItem(LOCAL_PENDING_RECEIPTS_KEY),
+          {}
+        );
+        if (map[key] && map[key].status === 'pending') {
+          return map[key];
+        }
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+
+  return undefined;
+}
+

@@ -1,8 +1,8 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * Hidden Stealth Admin Vault Modal
- * Classic Pixel-Art Vault Aesthetic + Show/Hide Password Toggle + Telegram ID 629890497 Recognition
+ * Hidden Stealth Admin Vault Modal (Production Hardened)
+ * Strict Server-Side Verification via POST /api/miniapp/admin-auth using real Telegram User ID
  * + Salted Cryptographic Hash Verifier + Expiring sessionStorage Token + 3-Strike Anti-Brute-Force
  */
 
@@ -17,7 +17,6 @@ import {
   createAdminSession,
   getRealTelegramUser,
   isMasterAdminTelegramUser,
-  verifyMasterPasswordHash,
 } from '../../utils/security';
 import { verifyAdminPasswordWithBot } from '../../utils/apiBridge';
 import {
@@ -34,6 +33,7 @@ interface AdminVaultModalProps {
   isOpen: boolean;
   themeMode: ThemeMode;
   admins?: AdminUser[];
+  profileTelegramId?: string;
   onClose: () => void;
   onUnlockSuccess: (authenticatedAdmin?: AdminUser) => void;
 }
@@ -43,13 +43,21 @@ const FAILED_ATTEMPTS_KEY = 'ie_admin_vault_failed_attempts_v4';
 const MAX_ATTEMPTS = 3;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 
+function normalizeNumericTelegramId(raw: string): string {
+  return String(raw || '')
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/\D/g, '')
+    .trim();
+}
+
 const SUPREME_MASTER_ADMIN_RECORD: AdminUser = {
   id: 'adm-master-629890497',
   fullName: 'مدیر ارشد انجمن علمی صنایع (ID: 629890497)',
   telegramId: MASTER_ADMIN_TELEGRAM_ID,
   roleLevel: 5,
   roleLabel: 'سطح ۵ - مدیر ارشد انجمن',
-  personalPassword: 'HASHED::MASTER_SALTLOCK',
+  personalPassword: '',
   permissions: {
     ai: true,
     tickets: true,
@@ -67,6 +75,7 @@ export const AdminVaultModal: React.FC<AdminVaultModalProps> = ({
   isOpen,
   themeMode,
   admins = [],
+  profileTelegramId,
   onClose,
   onUnlockSuccess,
 }) => {
@@ -86,7 +95,6 @@ export const AdminVaultModal: React.FC<AdminVaultModalProps> = ({
   const [isVerifying, setIsVerifying] = useState(false);
 
   const realTgUser = getRealTelegramUser();
-  const isVerifiedTelegramMaster = isMasterAdminTelegramUser(realTgUser?.id);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -135,6 +143,7 @@ export const AdminVaultModal: React.FC<AdminVaultModalProps> = ({
         telegramId: MASTER_ADMIN_TELEGRAM_ID,
         roleLevel: 5,
         roleLabel: 'سطح ۵ - مدیر ارشد انجمن',
+        personalPassword: '',
         permissions: {
           ai: true,
           tickets: true,
@@ -147,21 +156,6 @@ export const AdminVaultModal: React.FC<AdminVaultModalProps> = ({
       };
     }
     return SUPREME_MASTER_ADMIN_RECORD;
-  };
-
-  const handleDirectTelegramMasterUnlock = () => {
-    if (!isVerifiedTelegramMaster || isLockedOut) return;
-    playFanfare();
-    setErrorMessage(null);
-    setPasswordInput('');
-    setFailedAttempts(0);
-    localStorage.removeItem(FAILED_ATTEMPTS_KEY);
-    localStorage.removeItem(LOCKOUT_STORAGE_KEY);
-
-    const masterAdmin = resolveSupremeAdmin();
-    createAdminSession(masterAdmin.id);
-    onUnlockSuccess(masterAdmin);
-    onClose();
   };
 
   const handleVerify = async (e: React.FormEvent) => {
@@ -178,6 +172,28 @@ export const AdminVaultModal: React.FC<AdminVaultModalProps> = ({
       return;
     }
 
+    const rawWebAppId =
+      typeof window !== 'undefined' &&
+      window.Telegram?.WebApp?.initDataUnsafe?.user?.id !== undefined &&
+      window.Telegram?.WebApp?.initDataUnsafe?.user?.id !== null
+        ? String(window.Telegram.WebApp.initDataUnsafe.user.id).trim()
+        : '';
+    const cleanProfileTgId =
+      profileTelegramId && profileTelegramId.trim() !== 'web-local-student'
+        ? normalizeNumericTelegramId(profileTelegramId)
+        : '';
+    const effectiveTelegramId =
+      normalizeNumericTelegramId(rawWebAppId || realTgUser?.id || '') ||
+      cleanProfileTgId;
+
+    if (!effectiveTelegramId) {
+      playError();
+      setErrorMessage(
+        'برای احراز هویت ادمین، باز کردن مینی‌اپ از داخل تلگرام با حساب کاربری معتبر الزامی است.'
+      );
+      return;
+    }
+
     setIsVerifying(true);
     setErrorMessage(null);
 
@@ -185,25 +201,31 @@ export const AdminVaultModal: React.FC<AdminVaultModalProps> = ({
       const safeAdmins = Array.isArray(admins) ? admins : [];
       const passwordHash = computeAdminPasswordHash(trimmed);
 
-      // 1. Verify against Cloudflare Server (POST /api/miniapp/admin-auth)
+      // Verify ALL admins (Master Admin & delegated RBAC admins) strictly on Cloudflare Server
       const botAuth = await verifyAdminPasswordWithBot(
         passwordHash,
-        realTgUser?.id,
+        effectiveTelegramId,
         trimmed
       );
-      const isBackendVerified = botAuth.verified;
 
-      // 2. Check custom delegated RBAC admin passwords created in Module 7
-      const matchedDelegatedAdmin = safeAdmins.find(
-        (adm) =>
-          !adm.isFrozen &&
-          adm.personalPassword &&
-          adm.personalPassword !== 'HASHED::MASTER_SALTLOCK' &&
-          (adm.personalPassword.trim() === trimmed ||
-            computeAdminPasswordHash(adm.personalPassword.trim()) === passwordHash)
-      );
+      if (botAuth.verified) {
+        const matchedCatalogAdmin = safeAdmins.find(
+          (adm) =>
+            String(adm.telegramId || '').trim() === effectiveTelegramId ||
+            (realTgUser?.username &&
+              String(adm.telegramId || '')
+                .replace(/^@/, '')
+                .toLowerCase() === realTgUser.username.replace(/^@/, '').toLowerCase())
+        );
 
-      if (isBackendVerified || matchedDelegatedAdmin) {
+        if (matchedCatalogAdmin?.isFrozen) {
+          playError();
+          setErrorMessage(
+            '⛔ دسترسی این ادمین توسط مدیر ارشد انجمن تعلیق (Freeze) شده است!'
+          );
+          return;
+        }
+
         playFanfare();
         setErrorMessage(null);
         setPasswordInput('');
@@ -211,30 +233,25 @@ export const AdminVaultModal: React.FC<AdminVaultModalProps> = ({
         localStorage.removeItem(FAILED_ATTEMPTS_KEY);
         localStorage.removeItem(LOCKOUT_STORAGE_KEY);
 
-        const resolvedAdmin = isBackendVerified
+        const resolvedAdmin: AdminUser = botAuth.admin
+          ? { ...botAuth.admin, personalPassword: '' }
+          : isMasterAdminTelegramUser(effectiveTelegramId)
           ? resolveSupremeAdmin()
-          : matchedDelegatedAdmin;
+          : matchedCatalogAdmin
+          ? { ...matchedCatalogAdmin, personalPassword: '' }
+          : {
+              ...SUPREME_MASTER_ADMIN_RECORD,
+              id: `adm-tg-${effectiveTelegramId}`,
+              fullName: realTgUser?.fullName || `ادمین (${effectiveTelegramId})`,
+              telegramId: effectiveTelegramId,
+              personalPassword: '',
+            };
 
         // Bind to expiring sessionStorage token (20-min inactivity TTL)
-        createAdminSession(resolvedAdmin?.id || SUPREME_MASTER_ADMIN_RECORD.id);
+        createAdminSession(resolvedAdmin.id);
 
         onUnlockSuccess(resolvedAdmin);
         onClose();
-        return;
-      }
-
-      const frozenMatch = safeAdmins.find(
-        (adm) =>
-          adm.isFrozen &&
-          adm.personalPassword &&
-          adm.personalPassword.trim() === trimmed
-      );
-
-      if (frozenMatch) {
-        playError();
-        setErrorMessage(
-          '⛔ دسترسی این ادمین توسط مدیر ارشد انجمن تعلیق (Freeze) شده است!'
-        );
         return;
       }
 
@@ -269,7 +286,7 @@ export const AdminVaultModal: React.FC<AdminVaultModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-md rounded-3xl border-2 border-b-[6px] overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.75)] relative ${
+        className={`w-full max-w-md max-h-[92vh] overflow-y-auto rounded-3xl border-2 border-b-[6px] shadow-[0_20px_50px_rgba(0,0,0,0.75)] relative ${
           isNight
             ? 'bg-[#121A26] border-[#D4AB58]/70 border-b-[#080C12] text-[#F6F1E7]'
             : 'bg-[#FAF7F0] border-[#8F6B24] border-b-[#C8BFA8] text-[#14201B]'
@@ -373,33 +390,11 @@ export const AdminVaultModal: React.FC<AdminVaultModalProps> = ({
                   </div>
                 </div>
                 <p className="text-[11px] opacity-85">
-                  ورود مخصوص اعضای مجاز انجمن صنایع و مدیر ارشد (`{MASTER_ADMIN_TELEGRAM_ID}`) است. نشست پس از ۲۰ دقیقه عدم فعالیت قفل می‌شود.
+                  ورود مخصوص اعضای مجاز انجمن صنایع و مدیر ارشد (`{MASTER_ADMIN_TELEGRAM_ID}`) با تایید مستقیم سرور کلودفلر است. نشست پس از ۲۰ دقیقه عدم فعالیت قفل می‌شود.
                 </p>
               </div>
             )}
           </div>
-
-          {/* Automatic Telegram ID 629890497 Recognition Banner */}
-          {isVerifiedTelegramMaster && !isLockedOut && (
-            <div className="rounded-2xl p-3.5 bg-emerald-500/15 border-2 border-emerald-500/50 space-y-2.5">
-              <div className="flex items-center justify-between text-xs font-black text-emerald-400">
-                <span>✅ هویت تلگرام مدیر ارشد تایید شد!</span>
-                <span className="font-mono">ID: {MASTER_ADMIN_TELEGRAM_ID}</span>
-              </div>
-              <p className="text-[11px] opacity-90">
-                اکانت تلگرام شما به عنوان «سطح ۵ - مدیر ارشد انجمن» با دسترسی کامل به تمام ماژول‌ها شناسایی شد.
-              </p>
-              <PushButton
-                variant="primary"
-                size="sm"
-                fullWidth
-                onClick={handleDirectTelegramMasterUnlock}
-                icon={<ShieldCheck className="w-4 h-4" />}
-              >
-                ورود مستقیم با هویت تاییدشده تلگرام
-              </PushButton>
-            </div>
-          )}
 
           {/* Password Form with Show/Hide Password Toggle */}
           <form onSubmit={handleVerify} className="space-y-3.5">
@@ -470,7 +465,7 @@ export const AdminVaultModal: React.FC<AdminVaultModalProps> = ({
               </div>
             )}
 
-            <div className="pt-1 flex items-center gap-2.5">
+            <div className="pt-1 flex flex-col gap-2">
               <PushButton
                 type="submit"
                 variant="gold"

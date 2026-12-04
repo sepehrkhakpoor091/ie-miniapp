@@ -1,37 +1,56 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * Interactive Industrial Engineering Curriculum & Prerequisite Flowchart Modal
- * 100% Based on Ferdowsi University of Mashhad (I.E.C.F - مصوب ۱۳۹۹) 142-Unit Chart
- * Ultra-Clean Mobile & Desktop Layout (No GPA clutter, full viewport visibility for courses)
+ * Graphical Interactive Curriculum Roadmap & Smart Term Planner Modal
+ * Official Ferdowsi University of Mashhad Industrial Engineering Curriculum (1399 — 142 Units)
+ * - View 1 (Default): Interactive 8-Term SVG Roadmap with animated cubic Bezier dependency arrows,
+ *   zoom controls (75%, 100%, 115%), one-click Pass Entire Term, professor linking & non-blocking Bottom Bar.
+ * - View 2: Smart Term Planner with unit-load meter, bottleneck tagging, live professor schedule
+ *   time-conflict detection, and miniature weekly timetable preview.
+ * - 100% synchronized with mini-app Dark/Light theme, localStorage persistence, and debounced Cloudflare sync.
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Professor, ThemeMode } from '../../types';
+import { OfficialCourse } from '../../data/curriculumData';
+import { DEFAULT_PROFESSORS_13 } from '../../data/professorsData';
 import {
-  CourseCategory,
-  CurriculumCourse,
-  StudentCurriculumState,
-  ThemeMode,
-} from '../../types';
+  calculateBasketUnits,
+  calculateCurriculumStats,
+  evaluateCourseStatus,
+  formatTermLabelFa,
+  getCourseById,
+  getElectivesCatalog,
+  loadStoredChartBasket,
+  loadStoredChartProgress,
+  normalizePassedCourseIds,
+  saveStoredChartBasket,
+  saveStoredChartProgress,
+  searchOfficialCourses,
+} from '../../utils/curriculumEngine';
 import {
-  buildPresetCurriculumState,
-  calculateCurriculumProgress,
-  CATEGORY_METADATA,
-  checkElectiveEligibility,
-  CURRICULUM_STORAGE_KEY,
-  DEFAULT_CURRICULUM_STATE,
-  evaluateCourseUnlockStatus,
-  findCourseById,
-  findElectiveById,
-  FUM_IE_CURRICULUM,
-  FUM_IE_ELECTIVE_OPTIONS,
-  getCourseDependencies,
-  getEffectiveCourseUnits,
-  TOTAL_DEGREE_UNITS,
-} from '../../utils/curriculumData';
+  buildCourseOfferingsMap,
+  toggleEntireTermPassed,
+} from '../../utils/curriculumPlanner';
+import { saveChartProgressOnBot } from '../../utils/apiBridge';
 import { playCoin, playSwitch, playTick } from '../../utils/soundEngine';
 import { SectionMaintenanceBanner } from '../ui/SectionMaintenanceBanner';
+import { CurriculumRoadmapBoard } from '../curriculum/CurriculumRoadmapBoard';
+import { CurriculumTermPlanner } from '../curriculum/CurriculumTermPlanner';
+import {
+  CalendarDays,
+  Check,
+  ChevronLeft,
+  Clock,
+  GraduationCap,
+  Lock,
+  Map as MapIcon,
+  Package,
+  Plus,
+  RotateCcw,
+  Search,
+  X,
+} from 'lucide-react';
 
 interface CurriculumModalProps {
   isOpen: boolean;
@@ -39,1134 +58,740 @@ interface CurriculumModalProps {
   themeMode: ThemeMode;
   studentCohortYear?: string;
   chartEnabled?: boolean;
+  telegramId?: string;
+  passedCourseIds?: string[];
+  onUpdatePassedCourseIds?: (nextIds: string[]) => void;
+  professors?: Professor[];
+  onOpenProfessorSchedule?: (professorId: string) => void;
 }
 
-type ViewMode = 'semesters' | 'flowchart' | 'electives';
+type CurriculumViewMode = 'roadmap' | 'planner';
 
-const TERM_TITLES: Record<number, string> = {
-  1: 'ترم اول',
-  2: 'ترم دوم',
-  3: 'ترم سوم',
-  4: 'ترم چهارم',
-  5: 'ترم پنجم',
-  6: 'ترم ششم',
-  7: 'ترم هفتم',
-  8: 'ترم هشتم',
-};
-
-const TERM_SHORT_TITLES: Record<number, string> = {
-  1: 'ترم ۱',
-  2: 'ترم ۲',
-  3: 'ترم ۳',
-  4: 'ترم ۴',
-  5: 'ترم ۵',
-  6: 'ترم ۶',
-  7: 'ترم ۷',
-  8: 'ترم ۸',
-};
+function toFaDigits(val: string | number): string {
+  return String(val).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
+}
 
 export const CurriculumModal: React.FC<CurriculumModalProps> = ({
   isOpen,
   onClose,
   themeMode,
   chartEnabled = true,
+  telegramId,
+  passedCourseIds: propPassedCourseIds,
+  onUpdatePassedCourseIds,
+  professors,
+  onOpenProfessorSchedule,
 }) => {
   const isNight = themeMode === 'night';
 
-  const [curriculumState, setCurriculumState] = useState<StudentCurriculumState>(() => {
-    try {
-      const saved = localStorage.getItem(CURRICULUM_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && Array.isArray(parsed.passedCourseIds)) {
-          return {
-            ...DEFAULT_CURRICULUM_STATE,
-            ...parsed,
-          };
-        }
-      }
-    } catch {
-      // use default
-    }
-    return DEFAULT_CURRICULUM_STATE;
-  });
+  const [localPassedIds, setLocalPassedIds] = useState<string[]>(() =>
+    propPassedCourseIds !== undefined
+      ? normalizePassedCourseIds(propPassedCourseIds)
+      : loadStoredChartProgress()
+  );
 
-  const [viewMode, setViewMode] = useState<ViewMode>('semesters');
-  const [selectedMobileTerm, setSelectedMobileTerm] = useState<number>(4);
-  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<
-    CourseCategory | 'all'
-  >('all');
+  // Sync external bootstrap updates
+  useEffect(() => {
+    if (propPassedCourseIds !== undefined) {
+      setLocalPassedIds(normalizePassedCourseIds(propPassedCourseIds));
+    }
+  }, [propPassedCourseIds]);
+
+  const [basketIds, setBasketIds] = useState<string[]>(() => loadStoredChartBasket());
+  const [viewMode, setViewMode] = useState<CurriculumViewMode>('roadmap');
+  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [isStatsExpanded, setIsStatsExpanded] = useState(false);
-  const [focusedCourseId, setFocusedCourseId] = useState<string>('or1');
-  const [selectedElectiveSlot, setSelectedElectiveSlot] = useState<string>('elec_slot1');
+  const [isElectivesSheetOpen, setIsElectivesSheetOpen] = useState(false);
+  const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
+  const [reminderMessage, setReminderMessage] = useState<string | null>(null);
+
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reminderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(CURRICULUM_STORAGE_KEY, JSON.stringify(curriculumState));
-    } catch {
-      // ignore storage errors
+    return () => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      if (reminderTimerRef.current) clearTimeout(reminderTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isSearchOpen) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
     }
-  }, [curriculumState]);
+  }, [isSearchOpen]);
 
-  const progress = useMemo(
-    () => calculateCurriculumProgress(curriculumState),
-    [curriculumState]
+  const showBriefReminder = (msg: string) => {
+    setReminderMessage(msg);
+    if (reminderTimerRef.current) clearTimeout(reminderTimerRef.current);
+    reminderTimerRef.current = setTimeout(() => {
+      setReminderMessage(null);
+    }, 3200);
+  };
+
+  const commitPassedCourseIds = (nextIds: string[]) => {
+    const clean = saveStoredChartProgress(nextIds);
+    setLocalPassedIds(clean);
+    onUpdatePassedCourseIds?.(clean);
+
+    // Prune newly passed courses from next-term planner basket
+    setBasketIds((prevBasket) => {
+      const passedLookup = new Set(clean);
+      const nextBasket = prevBasket.filter((id) => !passedLookup.has(id));
+      if (nextBasket.length !== prevBasket.length) {
+        saveStoredChartBasket(nextBasket);
+      }
+      return nextBasket;
+    });
+
+    // Debounced 1-second sync to Cloudflare Worker
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = setTimeout(() => {
+      const resolvedTgId =
+        String(telegramId || '').trim() ||
+        String(window?.Telegram?.WebApp?.initDataUnsafe?.user?.id || '').trim();
+      if (resolvedTgId) {
+        void saveChartProgressOnBot(resolvedTgId, clean);
+      }
+    }, 1000);
+  };
+
+  const handleTogglePassed = (course: OfficialCourse) => {
+    const passedSet = new Set(localPassedIds);
+    const alreadyPassed = passedSet.has(course.id);
+
+    if (alreadyPassed) {
+      playTick();
+      commitPassedCourseIds(localPassedIds.filter((id) => id !== course.id));
+      return;
+    }
+
+    playCoin();
+    const missingPrereqs = course.prereqs.filter((pId) => !passedSet.has(pId));
+    if (missingPrereqs.length > 0) {
+      const missingTitles = missingPrereqs
+        .map((id) => getCourseById(id)?.title || id)
+        .slice(0, 2)
+        .join('، ');
+      showBriefReminder(
+        `«${course.title}» پاس شد | یادآوری: پیش‌نیاز (${missingTitles}${
+          missingPrereqs.length > 2 ? ' و...' : ''
+        }) هنوز ثبت نشده`
+      );
+    }
+    commitPassedCourseIds([...localPassedIds, course.id]);
+  };
+
+  const handleToggleTermPassed = (term: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) => {
+    const { nextPassedIds, action } = toggleEntireTermPassed(localPassedIds, term);
+    if (action === 'passed_all') {
+      playCoin();
+      showBriefReminder(`تمام دروس ترم ${toFaDigits(term)} به عنوان پاس‌شده ثبت شد.`);
+    } else {
+      playTick();
+      showBriefReminder(`وضعیت پاس‌شده دروس ترم ${toFaDigits(term)} لغو شد.`);
+    }
+    commitPassedCourseIds(nextPassedIds);
+  };
+
+  const handleToggleBasket = (course: OfficialCourse) => {
+    if (localPassedIds.includes(course.id)) return;
+    playSwitch();
+    setBasketIds((prev) => {
+      const exists = prev.includes(course.id);
+      const next = exists ? prev.filter((id) => id !== course.id) : [...prev, course.id];
+      const clean = saveStoredChartBasket(next);
+      return clean;
+    });
+  };
+
+  const handleClearBasket = () => {
+    playTick();
+    setBasketIds(saveStoredChartBasket([]));
+  };
+
+  const handleConfirmReset = () => {
+    playTick();
+    commitPassedCourseIds([]);
+    setBasketIds(saveStoredChartBasket([]));
+    setSelectedCourseId(null);
+    setIsResetConfirmOpen(false);
+    showBriefReminder('پیشرفت چارت و سبد انتخاب واحد بازنشانی شد.');
+  };
+
+  const effectiveProfessors = useMemo(
+    () => (Array.isArray(professors) && professors.length > 0 ? professors : DEFAULT_PROFESSORS_13),
+    [professors]
   );
 
-  const focusedDeps = useMemo(
-    () => getCourseDependencies(focusedCourseId),
-    [focusedCourseId]
+  const offeringsMap = useMemo(
+    () => buildCourseOfferingsMap(effectiveProfessors),
+    [effectiveProfessors]
   );
+
+  const stats = useMemo(() => calculateCurriculumStats(localPassedIds), [localPassedIds]);
+  const basketUnits = useMemo(() => calculateBasketUnits(basketIds), [basketIds]);
+  const electivesCatalog = useMemo(() => getElectivesCatalog(), []);
+  const passedSet = useMemo(() => new Set(localPassedIds), [localPassedIds]);
+  const basketSet = useMemo(() => new Set(basketIds), [basketIds]);
+
+  const searchResults = useMemo(() => {
+    if (!searchQuery.trim()) return [];
+    return searchOfficialCourses(searchQuery).slice(0, 12);
+  }, [searchQuery]);
 
   if (!isOpen) return null;
 
-  const handleCycleCourseStatus = (courseId: string) => {
-    playTick();
-    setCurriculumState((prev) => {
-      const isPassed = prev.passedCourseIds.includes(courseId);
-      const isCurrent = prev.currentTermCourseIds.includes(courseId);
-
-      // Cycle: None -> Passed (✅) -> Current Term (⏳) -> None
-      if (!isPassed && !isCurrent) {
-        playCoin();
-        return {
-          ...prev,
-          passedCourseIds: [...prev.passedCourseIds, courseId],
-          currentTermCourseIds: prev.currentTermCourseIds.filter((id) => id !== courseId),
-        };
-      }
-      if (isPassed) {
-        return {
-          ...prev,
-          passedCourseIds: prev.passedCourseIds.filter((id) => id !== courseId),
-          currentTermCourseIds: [...prev.currentTermCourseIds, courseId],
-        };
-      }
-      return {
-        ...prev,
-        passedCourseIds: prev.passedCourseIds.filter((id) => id !== courseId),
-        currentTermCourseIds: prev.currentTermCourseIds.filter((id) => id !== courseId),
-      };
-    });
-  };
-
-  const handleSetCourseStatusExplicit = (
-    courseId: string,
-    target: 'passed' | 'current' | 'clear'
-  ) => {
-    playCoin();
-    setCurriculumState((prev) => {
-      const cleanPassed = prev.passedCourseIds.filter((id) => id !== courseId);
-      const cleanCurrent = prev.currentTermCourseIds.filter((id) => id !== courseId);
-
-      if (target === 'passed') {
-        return {
-          ...prev,
-          passedCourseIds: [...cleanPassed, courseId],
-          currentTermCourseIds: cleanCurrent,
-        };
-      }
-      if (target === 'current') {
-        return {
-          ...prev,
-          passedCourseIds: cleanPassed,
-          currentTermCourseIds: [...cleanCurrent, courseId],
-        };
-      }
-      return {
-        ...prev,
-        passedCourseIds: cleanPassed,
-        currentTermCourseIds: cleanCurrent,
-      };
-    });
-  };
-
-  const handleAssignElectiveToSlot = (slotId: string, electiveId: string) => {
-    playCoin();
-    setCurriculumState((prev) => ({
-      ...prev,
-      assignedElectives: {
-        ...(prev.assignedElectives || {}),
-        [slotId]: electiveId,
-      },
-    }));
-  };
-
-  const handleOpenCourseInFlowchart = (courseId: string) => {
-    playSwitch();
-    setFocusedCourseId(courseId);
-    setViewMode('flowchart');
-  };
-
-  const renderCourseCard = (course: CurriculumCourse) => {
-    const evalResult = evaluateCourseUnlockStatus(course, curriculumState);
-    const catMeta = CATEGORY_METADATA[course.category];
-    const effectiveUnits = getEffectiveCourseUnits(course, curriculumState);
-    const assignedElective =
-      course.isElectiveSlot && curriculumState.assignedElectives?.[course.id]
-        ? findElectiveById(curriculumState.assignedElectives[course.id])
-        : undefined;
-
-    const displayTitle = assignedElective
-      ? `${course.title}: ${assignedElective.title}`
-      : course.title;
-
-    const statusBadge = {
-      passed: {
-        label: '✅ پاس شده',
-        cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
-      },
-      current: {
-        label: '⏳ ترم جاری',
-        cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-      },
-      unlocked: {
-        label: '🔓 باز و مجاز',
-        cls: isNight
-          ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
-          : 'bg-sky-600/15 text-sky-900 border-sky-600/30',
-      },
-      locked: {
-        label: '🔒 قفل پیشنیاز',
-        cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
-      },
-    }[evalResult.status];
-
-    return (
-      <div
-        key={course.id}
-        className={`rounded-2xl border p-3 transition-all relative flex flex-col justify-between gap-2 ${
-          isNight ? catMeta.cardBorderNight : catMeta.cardBorderDay
-        } ${
-          evalResult.status === 'passed'
-            ? 'ring-1 ring-emerald-500/60'
-            : evalResult.status === 'current'
-            ? 'ring-1 ring-amber-400/70'
-            : evalResult.status === 'locked'
-            ? 'opacity-80'
-            : ''
-        }`}
-      >
-        {/* Top Row: Title + Category/Units */}
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <div
-              className={`text-xs lg:text-[13px] font-black leading-snug ${
-                isNight ? 'text-[#F6F1E7]' : 'text-[#14201B]'
-              }`}
-            >
-              {displayTitle}
-            </div>
-            {course.yearCondition && (
-              <div className="text-[10px] font-extrabold text-[#E77F6E] mt-0.5">
-                ⚠️ {course.yearCondition}
-              </div>
-            )}
-          </div>
-
-          <span
-            className={`text-[10px] font-black px-2 py-0.5 rounded-lg border shrink-0 ${catMeta.badgeBg} ${
-              isNight ? catMeta.badgeText : 'text-[#14201B]'
-            }`}
-          >
-            {catMeta.shortLabel} • {effectiveUnits.toLocaleString('fa-IR')} واحد
-          </span>
-        </div>
-
-        {/* Key Hub or Missing Prereq Info */}
-        {course.isKeyHub && (
-          <div className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-[#D4AB58]/20 text-[#D4AB58] w-fit">
-            ⭕ گره کلیدی چارت
-          </div>
-        )}
-
-        {evalResult.status === 'locked' && evalResult.missingPrereqTitles.length > 0 && (
-          <div className="text-[10px] font-bold px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300">
-            پیشنیاز: {evalResult.missingPrereqTitles.join('، ')}
-          </div>
-        )}
-
-        {course.coreqs.length > 0 && (
-          <div className="text-[10px] font-bold opacity-80">
-            همنیاز: {course.coreqs.map((id) => findCourseById(id)?.title || id).join('، ')}
-          </div>
-        )}
-
-        {/* Action Buttons Row */}
-        <div className="flex items-center justify-between gap-1.5 pt-1">
-          <button
-            type="button"
-            onClick={() => handleCycleCourseStatus(course.id)}
-            className={`flex-1 py-1.5 px-2.5 rounded-xl border text-[11px] font-black cursor-pointer transition-transform active:scale-95 text-center ${statusBadge.cls}`}
-          >
-            {statusBadge.label}
-          </button>
-
-          {course.isElectiveSlot ? (
-            <button
-              type="button"
-              onClick={() => {
-                playTick();
-                setSelectedElectiveSlot(course.id);
-                setViewMode('electives');
-              }}
-              className="py-1.5 px-2.5 rounded-xl bg-[#D4AB58]/20 border border-[#D4AB58]/50 text-[#D4AB58] text-[10px] font-black cursor-pointer shrink-0"
-            >
-              🧩 انتخاب درس
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => handleOpenCourseInFlowchart(course.id)}
-              className={`py-1.5 px-2.5 rounded-xl border text-[10px] font-black cursor-pointer shrink-0 ${
-                isNight
-                  ? 'bg-[#101622]/80 border-white/15 text-[#F6F1E7] hover:border-[#D4AB58]'
-                  : 'bg-white border-[#C8BFA8] text-[#14201B] hover:border-[#354B40]'
-              }`}
-            >
-              🕸️ روابط
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  };
+  const modalShellBg = isNight
+    ? 'bg-[#101622] border-[#2C3E4C] text-[#F6F1E7]'
+    : 'bg-[#FAF7F0] border-[#C8BFA8] text-[#14201B]';
+  const headerBg = isNight
+    ? 'bg-[#141C24] border-[#263646]'
+    : 'bg-[#EFE9DB] border-[#D2C7B2]';
+  const textPrimary = isNight ? 'text-[#F6F1E7]' : 'text-[#14201B]';
+  const textMuted = isNight ? 'text-[#9CB0C0]' : 'text-[#5C665F]';
+  const iconBtnClass = isNight
+    ? 'bg-[#1B2532] border-[#2C3E4C] text-[#C8D5E0] hover:text-white hover:border-[#D4AB58]/50'
+    : 'bg-[#FAF7F0] border-[#C8BFA8] text-[#455049] hover:text-[#14201B] hover:border-[#9C782E]/60';
 
   return (
-    <AnimatePresence>
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/65 backdrop-blur-sm sm:p-3"
+      dir="rtl"
+      role="dialog"
+      aria-modal="true"
+      aria-label="دستیار چارت درسی و انتخاب واحد"
+    >
       <div
-        className="fixed inset-0 z-50 flex items-end lg:items-center justify-center bg-black/75 backdrop-blur-sm p-0 lg:p-4 select-none"
-        dir="rtl"
+        className={`w-full h-full sm:max-w-7xl sm:h-[92vh] sm:rounded-3xl border shadow-2xl flex flex-col overflow-hidden ${modalShellBg}`}
       >
-        <motion.div
-          initial={{ opacity: 0, y: 30 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: 30 }}
-          transition={{ type: 'spring', stiffness: 350, damping: 30 }}
-          className={`w-full max-w-7xl h-[93vh] lg:h-[90vh] rounded-t-3xl lg:rounded-3xl border-2 flex flex-col overflow-hidden shadow-2xl ${
-            isNight
-              ? 'bg-[#101622] border-[#2C3E4C] text-[#F6F1E7]'
-              : 'bg-[#F6F1E7] border-[#C8BFA8] text-[#14201B]'
-          }`}
-        >
-          {/* =================================================================
-              1. ULTRA-COMPACT STICKY HEADER (Takes minimal height on Mobile)
-             ================================================================= */}
-          <div
-            className={`px-3.5 lg:px-6 py-3 border-b space-y-2.5 shrink-0 ${
-              isNight
-                ? 'bg-[#151F2E] border-[#2C3E4C]'
-                : 'bg-[#EAE3D2] border-[#C8BFA8]'
-            }`}
-          >
-            {/* Top Title + Close Button */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-[#354B40] border border-[#D4AB58] flex items-center justify-center text-base shrink-0">
-                  🎓
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-xs sm:text-sm lg:text-base font-black truncate">
-                    چارت درسی مهندسی صنایع فردوسی (۱۴۲ واحد)
-                  </h2>
-                  <p
-                    className={`text-[10px] font-bold truncate ${
-                      isNight ? 'text-[#A3C1AD]' : 'text-[#3D5249]'
-                    }`}
-                  >
-                    پاس‌شده: {progress.passedUnitsTotal.toLocaleString('fa-IR')} از ۱۴۲ واحد (
-                    {progress.progressPercent.toLocaleString('fa-IR')}٪) • ترم جاری:{' '}
-                    {progress.currentTermUnits.toLocaleString('fa-IR')} واحد
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  playTick();
-                  onClose();
-                }}
-                className={`px-3 py-1.5 rounded-xl border text-xs font-black cursor-pointer shrink-0 flex items-center gap-1.5 ${
-                  isNight
-                    ? 'bg-[#1D2738] border-[#2C3E4C] text-[#F6F1E7] hover:border-rose-400'
-                    : 'bg-white border-[#C8BFA8] text-[#14201B] hover:border-rose-500'
-                }`}
-              >
-                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 stroke-current fill-none" strokeWidth="2.5">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-                <span>بستن</span>
-              </button>
-            </div>
-
-            {/* Compact 3-Mode Segmented Control in a SINGLE horizontal row */}
+        {/* Ultra-Compact Header: 2-Way Switcher + Slim Unit Progress Bar + Search/Reset/Close */}
+        <header className={`shrink-0 border-b px-3 py-2 flex flex-col gap-1.5 ${headerBg}`}>
+          <div className="flex items-center justify-between gap-1.5 sm:gap-2">
+            {/* Compact 2-Mode Switcher */}
             <div
-              className={`grid grid-cols-3 gap-1 p-1 rounded-xl border ${
-                isNight
-                  ? 'bg-[#0E1520] border-[#2C3E4C]'
-                  : 'bg-[#DFD7C4] border-[#C8BFA8]'
+              role="tablist"
+              aria-label="حالت نمایش چارت درسی"
+              className={`inline-flex items-center p-0.5 rounded-xl border min-w-0 shrink ${
+                isNight ? 'bg-[#0E141D] border-[#273748]' : 'bg-[#E5DEC9] border-[#CCC0A8]'
               }`}
             >
               <button
                 type="button"
+                role="tab"
+                aria-selected={viewMode === 'roadmap'}
                 onClick={() => {
                   playSwitch();
-                  setViewMode('semesters');
+                  setViewMode('roadmap');
                 }}
-                className={`py-2 px-1.5 rounded-lg text-[11px] lg:text-xs font-black cursor-pointer transition-all truncate ${
-                  viewMode === 'semesters'
-                    ? 'bg-[#D4AB58] text-[#101622] shadow'
-                    : 'opacity-75 hover:opacity-100'
+                className={`px-2 sm:px-3 py-1.5 rounded-lg text-[10.5px] sm:text-xs font-black flex items-center gap-1 sm:gap-1.5 whitespace-nowrap transition-colors ${
+                  viewMode === 'roadmap'
+                    ? isNight
+                      ? 'bg-[#D4AB58] text-[#101622] shadow-sm'
+                      : 'bg-[#9C782E] text-white shadow-sm'
+                    : `${textMuted} hover:opacity-100`
                 }`}
               >
-                📊 چارت ۸ ترمه
+                <MapIcon className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">نقشه چارت</span>
+                <span className="hidden sm:inline">نقشه بصری چارت</span>
               </button>
+
               <button
                 type="button"
+                role="tab"
+                aria-selected={viewMode === 'planner'}
                 onClick={() => {
                   playSwitch();
-                  setViewMode('flowchart');
+                  setViewMode('planner');
                 }}
-                className={`py-2 px-1.5 rounded-lg text-[11px] lg:text-xs font-black cursor-pointer transition-all truncate ${
-                  viewMode === 'flowchart'
-                    ? 'bg-[#D4AB58] text-[#101622] shadow'
-                    : 'opacity-75 hover:opacity-100'
+                className={`px-2 sm:px-3 py-1.5 rounded-lg text-[10.5px] sm:text-xs font-black flex items-center gap-1 sm:gap-1.5 whitespace-nowrap transition-colors ${
+                  viewMode === 'planner'
+                    ? isNight
+                      ? 'bg-[#D4AB58] text-[#101622] shadow-sm'
+                      : 'bg-[#9C782E] text-white shadow-sm'
+                    : `${textMuted} hover:opacity-100`
                 }`}
               >
-                🕸️ درخت پیش‌نیاز
+                <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">شبیه‌ساز واحد</span>
+                <span className="hidden sm:inline">شبیه‌ساز انتخاب واحد</span>
+                {basketUnits > 0 && (
+                  <span
+                    className={`text-[9.5px] font-black px-1.5 rounded-md tabular-nums ${
+                      viewMode === 'planner'
+                        ? 'bg-black/15'
+                        : isNight
+                        ? 'bg-[#D4AB58]/20 text-[#F6D58B]'
+                        : 'bg-[#9C782E]/15 text-[#7A5B1C]'
+                    }`}
+                  >
+                    {toFaDigits(basketUnits)}
+                  </span>
+                )}
               </button>
+            </div>
+
+            {/* Compact Utility Buttons */}
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  playSwitch();
-                  setViewMode('electives');
-                }}
-                className={`py-2 px-1.5 rounded-lg text-[11px] lg:text-xs font-black cursor-pointer transition-all truncate ${
-                  viewMode === 'electives'
-                    ? 'bg-[#D4AB58] text-[#101622] shadow'
-                    : 'opacity-75 hover:opacity-100'
+                onClick={() => setIsSearchOpen((prev) => !prev)}
+                title="جستجوی درس"
+                aria-label="جستجوی درس"
+                aria-expanded={isSearchOpen}
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl border flex items-center justify-center transition-colors ${
+                  isSearchOpen
+                    ? isNight
+                      ? 'bg-[#D4AB58] border-[#D4AB58] text-[#101622]'
+                      : 'bg-[#9C782E] border-[#9C782E] text-white'
+                    : iconBtnClass
                 }`}
               >
-                🧩 دروس اختیاری
+                <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsResetConfirmOpen(true)}
+                title="بازنشانی انتخاب‌ها"
+                aria-label="بازنشانی انتخاب‌ها"
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl border flex items-center justify-center transition-colors ${iconBtnClass}`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="بستن چارت درسی"
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl border flex items-center justify-center transition-colors ${iconBtnClass}`}
+              >
+                <X className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
             </div>
           </div>
 
-          {/* =================================================================
-              2. MAIN SCROLLABLE BODY (Plenty of space for Courses!)
-             ================================================================= */}
-          <div className="flex-1 overflow-y-auto p-3.5 lg:p-6 space-y-3.5">
-            {!chartEnabled ? (
-              <div className="py-10 max-w-xl mx-auto">
-                <SectionMaintenanceBanner
-                  themeMode={themeMode}
-                  sectionTitle="چارت درسی و انتخاب واحد"
+          {/* Slim Unit Progress Strip (Low height, high legibility) */}
+          <div className="flex items-center justify-between gap-2 text-[10.5px]">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <span
+                className={`font-black whitespace-nowrap tabular-nums ${
+                  isNight ? 'text-[#E8C57B]' : 'text-[#84621F]'
+                }`}
+              >
+                {toFaDigits(stats.totalPassed)} از ۱۴۲ واحد
+              </span>
+              <div className="flex-1 max-w-[180px] h-1.5 rounded-full overflow-hidden bg-black/15">
+                <div
+                  className="h-full rounded-full bg-gradient-to-l from-emerald-500 to-[#D4AB58] transition-all duration-300"
+                  style={{ width: `${stats.percent}%` }}
                 />
               </div>
-            ) : (
-              <>
-            {/* ===============================================================
-                MODE 1: SEMESTER-BY-SEMESTER 8-TERM BOARD
-               =============================================================== */}
-            {viewMode === 'semesters' && (
-              <div className="space-y-3.5">
-                {/* Mobile Term Selector Pills FIRST so the user can immediately switch terms */}
-                {!searchQuery.trim() && (
-                  <div className="grid grid-cols-4 sm:grid-cols-8 lg:hidden gap-1.5">
-                    {[1, 2, 3, 4, 5, 6, 7, 8].map((termNum) => (
-                      <button
-                        key={termNum}
-                        type="button"
-                        onClick={() => {
-                          playTick();
-                          setSelectedMobileTerm(termNum);
-                        }}
-                        className={`py-2 rounded-xl text-xs font-black border cursor-pointer transition-all ${
-                          selectedMobileTerm === termNum
-                            ? 'bg-[#354B40] text-[#F6F1E7] border-[#D4AB58] shadow'
-                            : isNight
-                            ? 'bg-[#151F2E] border-[#2C3E4C] text-[#A3C1AD]'
-                            : 'bg-white border-[#C8BFA8] text-[#14201B]'
-                        }`}
-                      >
-                        {TERM_SHORT_TITLES[termNum]}
-                      </button>
-                    ))}
-                  </div>
-                )}
+              <span className={`font-bold tabular-nums whitespace-nowrap ${textMuted}`}>
+                {toFaDigits(stats.percent)}٪
+              </span>
+            </div>
 
-                {/* Compact Search + Category Filter + Collapsible Stats Toggle */}
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {(
-                      [
-                        { id: 'all', label: 'همه دروس' },
-                        { id: 'specialized', label: '🟦 تخصصی' },
-                        { id: 'basic', label: '🟩 پایه' },
-                        { id: 'general', label: '🟨 عمومی' },
-                        { id: 'elective', label: '⬛ اختیاری' },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => {
-                          playTick();
-                          setSelectedCategoryFilter(f.id);
-                        }}
-                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border shrink-0 cursor-pointer ${
-                          selectedCategoryFilter === f.id
-                            ? 'bg-[#D4AB58] text-[#101622] border-[#8F6B24]'
-                            : isNight
-                            ? 'bg-[#151F2E] border-[#2C3E4C]'
-                            : 'bg-white border-[#C8BFA8]'
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
+            {/* Unboxed Inline Category Breakdown (visible on sm+ or compact on mobile) */}
+            <div className={`hidden sm:flex items-center gap-2.5 text-[10px] tabular-nums ${textMuted}`}>
+              <span>
+                پایه{' '}
+                <strong className={textPrimary} dir="ltr">
+                  {toFaDigits(stats.basicPassed)}/{toFaDigits(stats.basicRequired)}
+                </strong>
+              </span>
+              <span className="opacity-35">|</span>
+              <span>
+                عمومی{' '}
+                <strong className={textPrimary} dir="ltr">
+                  {toFaDigits(stats.generalPassed)}/{toFaDigits(stats.generalRequired)}
+                </strong>
+              </span>
+              <span className="opacity-35">|</span>
+              <span>
+                تخصصی{' '}
+                <strong className={textPrimary} dir="ltr">
+                  {toFaDigits(stats.specializedPassed)}/{toFaDigits(stats.specializedRequired)}
+                </strong>
+              </span>
+              <span className="opacity-35">|</span>
+              <span>
+                اختیاری{' '}
+                <strong className={textPrimary} dir="ltr">
+                  {toFaDigits(stats.electivePassed)}/{toFaDigits(stats.electiveRequired)}
+                </strong>
+              </span>
+            </div>
+          </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        playTick();
-                        setIsStatsExpanded((prev) => !prev);
-                      }}
-                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border shrink-0 cursor-pointer ${
-                        isStatsExpanded
-                          ? 'bg-[#354B40] text-[#F6F1E7] border-[#D4AB58]'
-                          : isNight
-                          ? 'bg-[#151F2E] border-[#2C3E4C] text-[#D4AB58]'
-                          : 'bg-white border-[#C8BFA8] text-[#354B40]'
-                      }`}
-                    >
-                      {isStatsExpanded ? 'بستن آمار واحدها' : '📊 آمار واحدها و انتخاب ورودی'}
-                    </button>
-                  </div>
-
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="جستجوی نام درس (مثلاً: تحقیق در عملیات، آمار...)"
-                    className={`w-full sm:w-64 px-3 py-1.5 rounded-xl border text-xs font-bold ${
-                      isNight
-                        ? 'bg-[#151F2E] border-[#2C3E4C] text-[#F6F1E7]'
-                        : 'bg-white border-[#C8BFA8] text-[#14201B]'
-                    }`}
-                  />
-                </div>
-
-                {/* Collapsible Unit Breakdown & Cohort Presets Drawer */}
-                {isStatsExpanded && (
-                  <div
-                    className={`p-3 rounded-2xl border space-y-2.5 ${
-                      isNight
-                        ? 'bg-[#151F2E] border-[#2C3E4C]'
-                        : 'bg-white border-[#C8BFA8]'
-                    }`}
+          {/* Inline Expandable Quick Course Search */}
+          {isSearchOpen && (
+            <div className="pt-1 relative">
+              <div className="relative">
+                <Search
+                  className={`w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 ${textMuted}`}
+                />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="نام درس را جستجو کنید (مثلاً تحقیق در عملیات، شبیه‌سازی، اقتصاد)..."
+                  aria-label="جستجوی نام درس در چارت درسی"
+                  className={`w-full h-9 pr-9 pl-8 rounded-xl border text-xs font-medium outline-none transition-colors ${
+                    isNight
+                      ? 'bg-[#0E141D] border-[#2E4256] text-[#F6F1E7] placeholder:text-[#7A90A2] focus:border-[#D4AB58]'
+                      : 'bg-[#FFFFFF] border-[#C8BFA8] text-[#14201B] placeholder:text-[#7D847B] focus:border-[#9C782E]'
+                  }`}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="پاک کردن جستجو"
+                    className={`absolute left-2.5 top-1/2 -translate-y-1/2 ${textMuted}`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <span className="text-xs font-black">
-                        ⚡ انتخاب سریع بر اساس ورودی:
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            playCoin();
-                            setCurriculumState(buildPresetCurriculumState(2, 3));
-                            setSelectedMobileTerm(3);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-[10px] font-black cursor-pointer"
-                        >
-                          ورودی ۱۴۰۳ (تا ترم ۲)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            playCoin();
-                            setCurriculumState(buildPresetCurriculumState(4, 5));
-                            setSelectedMobileTerm(5);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/40 text-sky-300 text-[10px] font-black cursor-pointer"
-                        >
-                          ورودی ۱۴۰۲ (تا ترم ۴)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            playCoin();
-                            setCurriculumState(buildPresetCurriculumState(6, 7));
-                            setSelectedMobileTerm(7);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-500/40 text-purple-300 text-[10px] font-black cursor-pointer"
-                        >
-                          ورودی ۱۴۰۱ (تا ترم ۶)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            playTick();
-                            setCurriculumState(buildPresetCurriculumState(0));
-                            setSelectedMobileTerm(1);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-400 text-[10px] font-black cursor-pointer"
-                        >
-                          🔄 ریست چارت
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px] font-black">
-                      <div className="px-2.5 py-1.5 rounded-xl border border-[#E9C46A]/60 bg-[#E9C46A]/15 flex items-center justify-between">
-                        <span>🟨 عمومی:</span>
-                        <span>
-                          {progress.byCategory.general.passed.toLocaleString('fa-IR')}/۲۲
-                        </span>
-                      </div>
-                      <div className="px-2.5 py-1.5 rounded-xl border border-[#7FB69E]/60 bg-[#7FB69E]/15 flex items-center justify-between">
-                        <span>🟩 پایه:</span>
-                        <span>
-                          {progress.byCategory.basic.passed.toLocaleString('fa-IR')}/۱۷
-                        </span>
-                      </div>
-                      <div className="px-2.5 py-1.5 rounded-xl border border-[#5C95C5]/60 bg-[#5C95C5]/15 flex items-center justify-between">
-                        <span>🟦 تخصصی:</span>
-                        <span>
-                          {progress.byCategory.specialized.passed.toLocaleString('fa-IR')}/۸۴
-                        </span>
-                      </div>
-                      <div className="px-2.5 py-1.5 rounded-xl border border-[#8D99AE]/60 bg-[#8D99AE]/15 flex items-center justify-between">
-                        <span>⬛ اختیاری:</span>
-                        <span>
-                          {progress.byCategory.elective.passed.toLocaleString('fa-IR')}/۱۹
-                        </span>
-                      </div>
-                      <div className="px-2.5 py-1.5 rounded-xl border border-[#E77F6E]/60 bg-[#E77F6E]/15 flex items-center justify-between col-span-2 sm:col-span-1">
-                        <span>🟧 کارآموزی:</span>
-                        <span>
-                          {progress.byCategory.internship.passed.toLocaleString('fa-IR')}/۲
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Desktop 4-Column Grid & Mobile Single-Term View */}
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                  {[1, 2, 3, 4, 5, 6, 7, 8].map((termNum) => {
-                    const isVisibleOnMobile =
-                      searchQuery.trim().length > 0 || selectedMobileTerm === termNum;
-
-                    const termCourses = FUM_IE_CURRICULUM.filter((c) => {
-                      if (c.term !== termNum) return false;
-                      if (
-                        selectedCategoryFilter !== 'all' &&
-                        c.category !== selectedCategoryFilter
-                      ) {
-                        return false;
-                      }
-                      if (searchQuery.trim()) {
-                        return c.title.includes(searchQuery.trim());
-                      }
-                      return true;
-                    });
-
-                    if (termCourses.length === 0 && searchQuery.trim()) return null;
-
-                    const termUnits = termCourses.reduce(
-                      (sum, c) => sum + getEffectiveCourseUnits(c, curriculumState),
-                      0
-                    );
-
-                    return (
-                      <div
-                        key={termNum}
-                        className={`${
-                          isVisibleOnMobile ? 'flex' : 'hidden lg:flex'
-                        } flex-col rounded-2xl border p-3 space-y-2.5 ${
-                          isNight
-                            ? 'bg-[#151F2E] border-[#2C3E4C]'
-                            : 'bg-[#FFFFFF] border-[#C8BFA8]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between pb-2 border-b border-current/10">
-                          <span className="text-xs font-black text-[#D4AB58]">
-                            📅 {TERM_TITLES[termNum]}
-                          </span>
-                          <span className="text-[11px] font-bold opacity-80">
-                            مجموع: {termUnits.toLocaleString('fa-IR')} واحد
-                          </span>
-                        </div>
-
-                        <div className="space-y-2">
-                          {termCourses.map((course) => renderCourseCard(course))}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* ===============================================================
-                MODE 2: INTERACTIVE PREREQUISITE & CO-REQUISITE FLOWCHART TREE
-               =============================================================== */}
-            {viewMode === 'flowchart' && (
-              <div className="space-y-4">
-                <div
-                  className={`p-3.5 rounded-2xl border space-y-3 ${
-                    isNight
-                      ? 'bg-[#151F2E] border-[#2C3E4C]'
-                      : 'bg-white border-[#C8BFA8]'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-black">
-                      🕸️ گره‌های کلیدی چارت (بیشترین دروس وابسته):
-                    </span>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playTick();
-                          setFocusedCourseId('or1');
-                        }}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-black border cursor-pointer ${
-                          focusedCourseId === 'or1'
-                            ? 'bg-[#D4AB58] text-[#101622] border-[#8F6B24]'
-                            : 'bg-[#D4AB58]/15 border-[#D4AB58]/50 text-[#D4AB58]'
-                        }`}
-                      >
-                        ⭕ تحقیق در عملیات ۱
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playTick();
-                          setFocusedCourseId('prob_theory');
-                        }}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-black border cursor-pointer ${
-                          focusedCourseId === 'prob_theory'
-                            ? 'bg-[#D4AB58] text-[#101622] border-[#8F6B24]'
-                            : 'bg-[#D4AB58]/15 border-[#D4AB58]/50 text-[#D4AB58]'
-                        }`}
-                      >
-                        ⭕ نظریه احتمال و کاربردها
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                    <span className="text-xs font-black shrink-0">انتخاب درس:</span>
-                    <select
-                      value={focusedCourseId}
-                      onChange={(e) => {
-                        playTick();
-                        setFocusedCourseId(e.target.value);
-                      }}
-                      className={`flex-1 px-3 py-2 rounded-xl border text-xs font-black ${
-                        isNight
-                          ? 'bg-[#101622] border-[#2C3E4C] text-[#F6F1E7]'
-                          : 'bg-[#F6F1E7] border-[#C8BFA8] text-[#14201B]'
-                      }`}
-                    >
-                      {FUM_IE_CURRICULUM.filter((c) => !c.isElectiveSlot).map((c) => (
-                        <option key={c.id} value={c.id}>
-                          ترم {c.term} — {c.title} ({c.units} واحد)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {focusedDeps.course && (
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5 items-stretch">
-                    {/* COLUMN 1: PREREQUISITES */}
-                    <div
-                      className={`rounded-2xl border p-3.5 space-y-2.5 ${
-                        isNight
-                          ? 'bg-[#151F2E] border-[#2C3E4C]'
-                          : 'bg-white border-[#C8BFA8]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between border-b border-current/10 pb-2">
-                        <span className="text-xs font-black text-amber-400">
-                          ➡️ پیشنیازها و همنیازهای قبل از این درس
-                        </span>
-                      </div>
-
-                      {focusedDeps.directPrereqs.length === 0 &&
-                      focusedDeps.directCoreqs.length === 0 ? (
-                        <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-black text-center">
-                          ✅ بدون پیشنیاز (باز از ابتدای تحصیل)
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          {focusedDeps.directPrereqs.map((pre) => {
-                            const isPassed =
-                              curriculumState.passedCourseIds.includes(pre.id);
-                            return (
-                              <div
-                                key={pre.id}
-                                onClick={() => {
-                                  playTick();
-                                  setFocusedCourseId(pre.id);
-                                }}
-                                className={`p-2.5 rounded-xl border cursor-pointer flex items-center justify-between ${
-                                  isPassed
-                                    ? 'border-emerald-500/60 bg-emerald-500/10'
-                                    : 'border-rose-500/60 bg-rose-500/10'
-                                }`}
-                              >
-                                <div>
-                                  <div className="text-[10px] font-bold opacity-80">
-                                    ━━ پیشنیاز (ترم {pre.term.toLocaleString('fa-IR')})
-                                  </div>
-                                  <div className="text-xs font-black">{pre.title}</div>
-                                </div>
-                                <span className="text-[10px] font-black px-2 py-0.5 rounded bg-black/20">
-                                  {isPassed ? '✅ پاس شده' : '🔒 پاس نشده'}
-                                </span>
-                              </div>
-                            );
-                          })}
-
-                          {focusedDeps.directCoreqs.map((co) => {
-                            const isSatisfied =
-                              curriculumState.passedCourseIds.includes(co.id) ||
-                              curriculumState.currentTermCourseIds.includes(co.id);
-                            return (
-                              <div
-                                key={co.id}
-                                onClick={() => {
-                                  playTick();
-                                  setFocusedCourseId(co.id);
-                                }}
-                                className={`p-2.5 rounded-xl border border-dashed cursor-pointer flex items-center justify-between ${
-                                  isSatisfied
-                                    ? 'border-sky-400 bg-sky-500/10'
-                                    : 'border-amber-400 bg-amber-500/10'
-                                }`}
-                              >
-                                <div>
-                                  <div className="text-[10px] font-bold opacity-80">
-                                    ┅┅ همنیاز (ترم {co.term.toLocaleString('fa-IR')})
-                                  </div>
-                                  <div className="text-xs font-black">{co.title}</div>
-                                </div>
-                                <span className="text-[10px] font-black px-2 py-0.5 rounded bg-black/20">
-                                  {isSatisfied ? '✅ رعایت شده' : '⏳ همزمان'}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* COLUMN 2: SELECTED COURSE */}
-                    <div
-                      className={`rounded-2xl border-2 p-4 flex flex-col justify-between gap-3 ${
-                        focusedDeps.course.isKeyHub
-                          ? 'border-[#D4AB58] bg-gradient-to-b from-[#354B40]/40 to-transparent'
-                          : isNight
-                          ? 'bg-[#1A2639] border-[#5C95C5]'
-                          : 'bg-[#EEF5FA] border-[#16576B]'
-                      }`}
-                    >
-                      <div className="space-y-1.5 text-center">
-                        <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-[#D4AB58] text-[#101622] text-[10px] font-black">
-                          <span>درس انتخاب‌شده • ترم {focusedDeps.course.term.toLocaleString('fa-IR')}</span>
-                        </div>
-
-                        <h3 className="text-base font-black pt-1">
-                          {focusedDeps.course.title}
-                        </h3>
-
-                        <p className="text-xs font-bold opacity-85">
-                          {CATEGORY_METADATA[focusedDeps.course.category].shortLabel} •{' '}
-                          {focusedDeps.course.units.toLocaleString('fa-IR')} واحد
-                        </p>
-
-                        {focusedDeps.course.note && (
-                          <div className="p-2 rounded-xl bg-[#D4AB58]/20 border border-[#D4AB58]/50 text-[11px] font-black">
-                            💡 {focusedDeps.course.note}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-3 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleSetCourseStatusExplicit(focusedDeps.course!.id, 'passed')
-                          }
-                          className={`py-2 rounded-xl text-[11px] font-black cursor-pointer border ${
-                            curriculumState.passedCourseIds.includes(focusedDeps.course.id)
-                              ? 'bg-emerald-600 text-white border-emerald-400'
-                              : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                          }`}
-                        >
-                          ✅ پاس شده
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleSetCourseStatusExplicit(focusedDeps.course!.id, 'current')
-                          }
-                          className={`py-2 rounded-xl text-[11px] font-black cursor-pointer border ${
-                            curriculumState.currentTermCourseIds.includes(
-                              focusedDeps.course.id
-                            )
-                              ? 'bg-amber-500 text-[#101622] border-amber-300'
-                              : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                          }`}
-                        >
-                          ⏳ ترم جاری
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleSetCourseStatusExplicit(focusedDeps.course!.id, 'clear')
-                          }
-                          className="py-2 rounded-xl text-[11px] font-black cursor-pointer border bg-rose-500/15 text-rose-300 border-rose-500/30"
-                        >
-                          🔄 آزاد
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* COLUMN 3: DOWNSTREAM UNLOCKED COURSES */}
-                    <div
-                      className={`rounded-2xl border p-3.5 space-y-2.5 ${
-                        isNight
-                          ? 'bg-[#151F2E] border-[#2C3E4C]'
-                          : 'bg-white border-[#C8BFA8]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between border-b border-current/10 pb-2">
-                        <span className="text-xs font-black text-sky-400">
-                          ⬅️ دروسی که پس از این درس باز می‌شوند
-                        </span>
-                        <span className="text-[10px] font-black px-2 py-0.5 rounded bg-sky-500/20 text-sky-300">
-                          {(
-                            focusedDeps.downstreamCurriculumCourses.length +
-                            focusedDeps.downstreamElectiveCourses.length
-                          ).toLocaleString('fa-IR')}{' '}
-                          درس
-                        </span>
-                      </div>
-
-                      {focusedDeps.downstreamCurriculumCourses.length === 0 &&
-                      focusedDeps.downstreamElectiveCourses.length === 0 ? (
-                        <div className="p-3.5 rounded-xl bg-black/15 border border-current/10 text-xs font-bold text-center opacity-80">
-                          این درس پیشنیاز درس دیگری در ترم‌های بعد نیست.
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          {focusedDeps.downstreamCurriculumCourses.map((down) => {
-                            const evalDown = evaluateCourseUnlockStatus(
-                              down,
-                              curriculumState
-                            );
-                            return (
-                              <div
-                                key={down.id}
-                                onClick={() => {
-                                  playTick();
-                                  setFocusedCourseId(down.id);
-                                }}
-                                className={`p-2.5 rounded-xl border cursor-pointer flex items-center justify-between ${
-                                  isNight
-                                    ? 'bg-[#101622] border-[#2C3E4C]'
-                                    : 'bg-[#F6F1E7] border-[#C8BFA8]'
-                                }`}
-                              >
-                                <div>
-                                  <div className="text-[10px] font-bold opacity-75">
-                                    ترم {down.term.toLocaleString('fa-IR')}
-                                  </div>
-                                  <div className="text-xs font-black">{down.title}</div>
-                                </div>
-                                <span
-                                  className={`text-[10px] font-black px-2 py-0.5 rounded ${
-                                    evalDown.status === 'passed'
-                                      ? 'bg-emerald-500/20 text-emerald-400'
-                                      : evalDown.status === 'unlocked'
-                                      ? 'bg-sky-500/20 text-sky-300'
-                                      : 'bg-rose-500/20 text-rose-400'
-                                  }`}
-                                >
-                                  {evalDown.status === 'passed'
-                                    ? 'پاس شده'
-                                    : evalDown.status === 'unlocked'
-                                    ? '🔓 باز'
-                                    : '🔒 قفل'}
-                                </span>
-                              </div>
-                            );
-                          })}
-
-                          {focusedDeps.downstreamElectiveCourses.map((el) => (
-                            <div
-                              key={el.id}
-                              onClick={() => {
-                                playTick();
-                                setViewMode('electives');
-                              }}
-                              className="p-2 rounded-xl border border-current/15 bg-black/15 flex items-center justify-between text-xs cursor-pointer"
-                            >
-                              <span className="font-bold">{el.title}</span>
-                              <span className="text-[10px] font-black text-[#D4AB58]">
-                                اختیاری ({el.units.toLocaleString('fa-IR')} واحد)
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 )}
               </div>
-            )}
 
-            {/* ===============================================================
-                MODE 3: 15 OFFICIAL ELECTIVE COURSES SELECTOR
-               =============================================================== */}
-            {viewMode === 'electives' && (
-              <div className="space-y-3.5">
+              {searchQuery.trim().length > 0 && (
                 <div
-                  className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                  className={`mt-1.5 max-h-56 overflow-y-auto rounded-xl border shadow-lg divide-y ${
                     isNight
-                      ? 'bg-[#151F2E] border-[#2C3E4C]'
-                      : 'bg-white border-[#C8BFA8]'
+                      ? 'bg-[#131C27] border-[#2C3E4C] divide-[#202E3D]'
+                      : 'bg-[#FFFFFF] border-[#CFC4AE] divide-[#ECE5D7]'
                   }`}
                 >
-                  <div className="text-xs font-black">
-                    🧩 جایگاه درس اختیاری (ترم ۷ و ۸) را انتخاب کنید:
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                    {[
-                      'elec_slot1',
-                      'elec_slot2',
-                      'elec_slot3',
-                      'elec_slot4',
-                      'elec_slot5',
-                      'elec_slot6',
-                    ].map((slotId, idx) => {
-                      const assignedId = curriculumState.assignedElectives?.[slotId];
-                      const assignedEl = assignedId
-                        ? findElectiveById(assignedId)
-                        : undefined;
-                      const isSelected = selectedElectiveSlot === slotId;
-
+                  {searchResults.length === 0 ? (
+                    <div className={`p-3 text-center text-xs ${textMuted}`}>
+                      درسی با این عنوان یافت نشد.
+                    </div>
+                  ) : (
+                    searchResults.map((course) => {
+                      const isPassed = passedSet.has(course.id);
                       return (
                         <button
-                          key={slotId}
+                          key={course.id}
                           type="button"
                           onClick={() => {
-                            playTick();
-                            setSelectedElectiveSlot(slotId);
+                            setIsSearchOpen(false);
+                            setSearchQuery('');
+                            if (course.term === 'elective') {
+                              setIsElectivesSheetOpen(true);
+                            } else {
+                              setViewMode('roadmap');
+                              setSelectedCourseId(course.id);
+                            }
                           }}
-                          className={`p-2 rounded-xl border text-right cursor-pointer transition-all ${
-                            isSelected
-                              ? 'border-[#D4AB58] bg-[#D4AB58]/20 ring-1 ring-[#D4AB58]'
-                              : isNight
-                              ? 'bg-[#101622] border-[#2C3E4C]'
-                              : 'bg-[#F6F1E7] border-[#C8BFA8]'
+                          className={`w-full px-3 py-2 text-right flex items-center justify-between gap-2 transition-colors ${
+                            isNight ? 'hover:bg-[#1B2736]' : 'hover:bg-[#F5F0E4]'
                           }`}
                         >
-                          <div className="text-[10px] font-black text-[#D4AB58]">
-                            اختیاری {(idx + 1).toLocaleString('fa-IR')} (ترم{' '}
-                            {idx < 3 ? '۷' : '۸'})
+                          <div className="min-w-0">
+                            <div className={`text-xs font-bold truncate ${textPrimary}`}>
+                              {course.title}
+                            </div>
+                            <div className={`text-[10px] ${textMuted}`}>
+                              {toFaDigits(course.units)} واحد | {formatTermLabelFa(course.term)}
+                            </div>
                           </div>
-                          <div className="text-xs font-black truncate mt-0.5">
-                            {assignedEl ? assignedEl.title : 'انتخاب نشده'}
-                          </div>
+                          <span className="text-[10px] font-bold shrink-0">
+                            {isPassed ? (
+                              <span className="text-emerald-500">پاس‌شده</span>
+                            ) : (
+                              <span className={isNight ? 'text-[#D4AB58]' : 'text-[#9C782E]'}>
+                                نمایش روی نقشه
+                              </span>
+                            )}
+                          </span>
                         </button>
                       );
-                    })}
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </header>
+
+        {/* Subtle Transient Reminder Banner */}
+        {reminderMessage && (
+          <div
+            role="status"
+            className={`shrink-0 px-3 py-1.5 text-[11px] font-bold text-center border-b ${
+              isNight
+                ? 'bg-[#1B2836] border-[#2E4256] text-[#F3D58D]'
+                : 'bg-[#F3E9D2] border-[#D8C59B] text-[#6B4E16]'
+            }`}
+          >
+            {reminderMessage}
+          </div>
+        )}
+
+        {/* Maintenance Guard or Active View */}
+        {!chartEnabled ? (
+          <div className="p-4 flex-1 overflow-y-auto">
+            <SectionMaintenanceBanner
+              themeMode={themeMode}
+              sectionTitle="چارت درسی و انتخاب واحد"
+            />
+          </div>
+        ) : viewMode === 'roadmap' ? (
+          <CurriculumRoadmapBoard
+            themeMode={themeMode}
+            passedCourseIds={localPassedIds}
+            basketIds={basketIds}
+            selectedCourseId={selectedCourseId}
+            onSelectCourse={setSelectedCourseId}
+            onTogglePassed={handleTogglePassed}
+            onToggleTermPassed={handleToggleTermPassed}
+            onToggleBasket={handleToggleBasket}
+            onOpenElectivesSheet={() => setIsElectivesSheetOpen(true)}
+            onOpenProfessorSchedule={onOpenProfessorSchedule}
+            offeringsMap={offeringsMap}
+            electivePassedUnits={stats.electivePassed}
+            electiveRequiredUnits={stats.electiveRequired}
+          />
+        ) : (
+          <CurriculumTermPlanner
+            themeMode={themeMode}
+            passedCourseIds={localPassedIds}
+            basketIds={basketIds}
+            onToggleBasket={handleToggleBasket}
+            onClearBasket={handleClearBasket}
+            onOpenElectivesSheet={() => setIsElectivesSheetOpen(true)}
+            onOpenProfessorSchedule={onOpenProfessorSchedule}
+            offeringsMap={offeringsMap}
+          />
+        )}
+
+        {/* Approved Electives Sheet (مهارت‌های زندگی + ۱۶ درس اختیاری مصوب) */}
+        {isElectivesSheetOpen && (
+          <div
+            className="fixed inset-0 z-[110] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+            onClick={() => setIsElectivesSheetOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="لیست دروس اختیاری مصوب"
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full sm:max-w-2xl max-h-[84vh] rounded-t-3xl sm:rounded-3xl border shadow-2xl flex flex-col overflow-hidden ${modalShellBg}`}
+            >
+              <div
+                className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${headerBg}`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Package
+                    className={`w-4 h-4 shrink-0 ${
+                      isNight ? 'text-violet-300' : 'text-violet-700'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <h3 className={`text-xs sm:text-sm font-black truncate ${textPrimary}`}>
+                      دروس اختیاری مصوب مهندسی صنایع (۱۶ درس + مهارت‌های زندگی)
+                    </h3>
+                    <div className={`text-[10.5px] tabular-nums mt-0.5 ${textMuted}`}>
+                      {toFaDigits(stats.electivePassed)} از {toFaDigits(stats.electiveRequired)}{' '}
+                      واحد اختیاری گذرانده‌شده
+                    </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setIsElectivesSheetOpen(false)}
+                  aria-label="بستن لیست دروس اختیاری"
+                  className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${iconBtnClass}`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-                {/* Official 15 Electives Grid */}
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {FUM_IE_ELECTIVE_OPTIONS.map((el) => {
-                    const elig = checkElectiveEligibility(el, curriculumState);
-                    const assignedSlotKey = Object.entries(
-                      curriculumState.assignedElectives || {}
-                    ).find(([, val]) => val === el.id)?.[0];
+              <div className="p-3 sm:p-4 overflow-y-auto flex flex-col gap-2">
+                {electivesCatalog.map((course) => {
+                  const evalRes = evaluateCourseStatus(course, passedSet, basketSet);
+                  const isPassed = evalRes.isPassed;
+                  const isLocked = evalRes.status === 'locked';
+                  const inBasket = basketSet.has(course.id);
+                  const offering = offeringsMap.get(course.id)?.[0];
 
-                    return (
-                      <div
-                        key={el.id}
-                        className={`p-3 rounded-2xl border flex flex-col justify-between gap-2 ${
-                          isNight
-                            ? 'bg-[#151F2E] border-[#2C3E4C]'
-                            : 'bg-white border-[#C8BFA8]'
-                        } ${assignedSlotKey ? 'ring-1 ring-[#D4AB58]' : ''}`}
-                      >
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-[#D4AB58]/20 text-[#D4AB58]">
-                              {el.units.toLocaleString('fa-IR')} واحد
+                  return (
+                    <div
+                      key={course.id}
+                      className={`rounded-2xl border p-3 flex flex-col gap-2 ${
+                        isPassed
+                          ? isNight
+                            ? 'bg-emerald-950/30 border-emerald-500/40'
+                            : 'bg-emerald-50/80 border-emerald-500/35'
+                          : isNight
+                          ? 'bg-[#16202C] border-[#293A4C]'
+                          : 'bg-[#FFFFFF] border-[#D5CCB8]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`text-xs font-black ${textPrimary}`}>
+                              {course.title}
                             </span>
-                            <span
-                              className={`text-[10px] font-black px-2 py-0.5 rounded-lg ${
-                                elig.isEligible
-                                  ? 'bg-emerald-500/20 text-emerald-400'
-                                  : 'bg-rose-500/20 text-rose-400'
-                              }`}
-                            >
-                              {elig.isEligible ? '🟢 قابل اخذ' : '🔴 پیشنیاز ناقص'}
-                            </span>
+                            {isLocked && (
+                              <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            )}
                           </div>
-
-                          <div className="text-xs font-black pt-0.5">{el.title}</div>
-
-                          {elig.missingPrereqTitles.length > 0 ? (
-                            <div className="text-[10px] font-bold text-rose-400">
-                              پیشنیاز: {elig.missingPrereqTitles.join('، ')}
-                            </div>
-                          ) : (
-                            <div className="text-[10px] font-bold text-emerald-400">
-                              پیشنیازها پاس شده است
-                            </div>
-                          )}
+                          <div className={`text-[10.5px] mt-0.5 tabular-nums ${textMuted}`}>
+                            {toFaDigits(course.units)} واحد
+                            {course.prereqs.length > 0 && (
+                              <>
+                                <span className="mx-1.5 opacity-45">|</span>
+                                پیش‌نیاز:{' '}
+                                {course.prereqs
+                                  .map((id) => getCourseById(id)?.title || id)
+                                  .join('، ')}
+                              </>
+                            )}
+                            {course.coreqs.length > 0 && (
+                              <>
+                                <span className="mx-1.5 opacity-45">|</span>
+                                هم‌نیاز:{' '}
+                                {course.coreqs
+                                  .map((id) => getCourseById(id)?.title || id)
+                                  .join('، ')}
+                              </>
+                            )}
+                          </div>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleAssignElectiveToSlot(selectedElectiveSlot, el.id)
-                          }
-                          className={`w-full py-1.5 rounded-xl text-xs font-black cursor-pointer transition-all ${
-                            assignedSlotKey === selectedElectiveSlot
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-[#D4AB58] text-[#101622]'
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {!isPassed && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleBasket(course)}
+                              className={`h-8 px-2 rounded-lg border text-[10.5px] font-bold flex items-center gap-1 transition-colors ${
+                                inBasket
+                                  ? isNight
+                                    ? 'bg-[#D4AB58] border-[#D4AB58] text-[#101622]'
+                                    : 'bg-[#9C782E] border-[#9C782E] text-white'
+                                  : isNight
+                                  ? 'bg-[#1B2634] border-[#2E4256] text-[#C8D5E0] hover:border-[#D4AB58]/50'
+                                  : 'bg-[#F5F0E4] border-[#CFC4AE] text-[#2C3A33]'
+                              }`}
+                            >
+                              {inBasket ? (
+                                <Check className="w-3 h-3" />
+                              ) : (
+                                <Plus className="w-3 h-3" />
+                              )}
+                              <span>سبد</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePassed(course)}
+                            className={`h-8 px-2.5 rounded-lg text-[10.5px] font-bold flex items-center gap-1 transition-colors ${
+                              isPassed
+                                ? 'bg-emerald-600 text-white'
+                                : isNight
+                                ? 'bg-[#1D2A38] border border-[#304458] text-[#F6F1E7] hover:border-emerald-400/50'
+                                : 'bg-[#EFE9DB] border border-[#C8BFA8] text-[#14201B] hover:border-emerald-600/50'
+                            }`}
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>{isPassed ? 'پاس شده' : 'پاس کردم'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {offering && (
+                        <div
+                          className={`rounded-xl border px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10.5px] ${
+                            isNight
+                              ? 'bg-[#111923] border-[#243445]'
+                              : 'bg-[#F7F3EA] border-[#DED5C3]'
                           }`}
                         >
-                          {assignedSlotKey === selectedElectiveSlot
-                            ? '✅ انتخاب‌شده در این جایگاه'
-                            : 'افزودن به جایگاه انتخابی'}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+                          <div className="min-w-0">
+                            <div className={`font-bold flex items-center gap-1.5 ${textPrimary}`}>
+                              <GraduationCap className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                              <span className="truncate">{offering.professorName}</span>
+                            </div>
+                            <div className={`text-[10px] mt-0.5 flex items-center gap-1 ${textMuted}`}>
+                              <Clock className="w-3 h-3 shrink-0 opacity-75" />
+                              <span className="truncate">{offering.summaryText}</span>
+                            </div>
+                          </div>
+
+                          {onOpenProfessorSchedule && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsElectivesSheetOpen(false);
+                                onOpenProfessorSchedule(offering.professorId);
+                              }}
+                              className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-0.5 shrink-0 ${
+                                isNight
+                                  ? 'text-sky-300 hover:bg-sky-500/15'
+                                  : 'text-sky-700 hover:bg-sky-500/10'
+                              }`}
+                            >
+                              <span>جدول</span>
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            )}
-              </>
-            )}
+            </div>
           </div>
-        </motion.div>
+        )}
+
+        {/* In-App Reset Confirmation Dialog */}
+        {isResetConfirmOpen && (
+          <div
+            className="fixed inset-0 z-[120] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setIsResetConfirmOpen(false)}
+          >
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-label="تأیید بازنشانی چارت درسی"
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full max-w-sm rounded-2xl border p-4 shadow-2xl ${modalShellBg}`}
+            >
+              <h3 className={`text-sm font-black ${textPrimary}`}>
+                بازنشانی پیشرفت چارت و سبد ترم بعد
+              </h3>
+              <p className={`text-xs leading-relaxed mt-1.5 ${textMuted}`}>
+                تمام دروس علامت‌خورده و برنامه موقت ترم بعد پاک می‌شوند. آیا مطمئن هستید؟
+              </p>
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsResetConfirmOpen(false)}
+                  className={`h-10 rounded-xl border text-xs font-bold transition-colors ${iconBtnClass}`}
+                >
+                  انصراف
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmReset}
+                  className="h-10 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors"
+                >
+                  تأیید بازنشانی
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
-    </AnimatePresence>
+    </div>
   );
 };

@@ -27,16 +27,54 @@ export interface UserProfile {
   referralPointsEarned?: number;
 }
 
+export type ProfessorSlotType = 'class' | 'office' | 'thesis' | 'research' | 'admin';
+
+export type ProfessorDayKey =
+  | 'شنبه'
+  | 'یکشنبه'
+  | 'دوشنبه'
+  | 'سه‌شنبه'
+  | 'چهارشنبه'
+  | 'پنجشنبه';
+
+export type ProfessorTimeSlotKey =
+  | '8-10'
+  | '10-12'
+  | '12-14'
+  | '14-16'
+  | '16-18'
+  | '18-20';
+
+export interface ProfessorScheduleCell {
+  text: string;
+  type: ProfessorSlotType;
+}
+
+export type ProfessorDaySchedule = Partial<
+  Record<ProfessorTimeSlotKey, ProfessorScheduleCell>
+>;
+
+export type ProfessorSchedule = Partial<
+  Record<ProfessorDayKey, ProfessorDaySchedule>
+>;
+
 export interface Professor {
   id: string;
   name: string;
-  title: string;
-  avatar: string;
-  office: string;
+  semester: string;
+  vroomUrl: string;
+  officeRoom: string;
   officeHours: string;
-  isCurrentlyInOffice: boolean;
-  email: string;
-  courses: {
+  classes: string[];
+  notes?: string;
+  schedule: ProfessorSchedule;
+  // Optional legacy/backward-compatible fields
+  title?: string;
+  avatar?: string;
+  office?: string;
+  isCurrentlyInOffice?: boolean;
+  email?: string;
+  courses?: {
     name: string;
     dayAndTime: string;
     room: string;
@@ -234,6 +272,7 @@ export interface LootboxConfig {
 
 export interface StudentIdDisputeTicket {
   id: string;
+  userId?: string | number;
   studentId: string;
   fullName: string;
   reporterName?: string;
@@ -266,6 +305,7 @@ export interface BotConfigSettings {
   timersCatalog?: ScheduledTimer[];
   questsCatalog?: WeeklyQuest[];
   maskedGeminiKey?: string;
+  showVroomButton?: boolean;
   updatedAt?: string;
 }
 
@@ -292,7 +332,7 @@ export interface SimulationReportPayload {
 export interface BootstrapResponse {
   ok: boolean;
   completedProfile?: boolean;
-  profile?: UserProfile;
+  profile?: Partial<UserProfile>;
   students?: AdminStudentDossier[];
   events?: EventItem[];
   professors?: Professor[];
@@ -314,6 +354,7 @@ export interface BootstrapResponse {
   certificates?: CertificateInfo[];
   myRegistrations?: Partial<TicketRecord>[];
   uiTexts?: Record<string, string>;
+  chartProgress?: string[];
   onlineCount?: number;
   onlineUsers?: OnlineSessionUser[];
   referralStats?: {
@@ -397,6 +438,7 @@ export interface AdminUser {
 
 export interface AdminReceiptItem {
   id: string;
+  userId?: string | number;
   type: 'receipt' | 'kyc' | 'payment_receipt' | 'student_card';
   studentName: string;
   studentId: string;
@@ -518,6 +560,18 @@ export interface OnlineSessionUser {
   lastSeen?: string;
   onlineAt?: string;
   isLocked: boolean;
+}
+
+export interface CloudflareWorkerTelemetry {
+  workerVersion: string;
+  kvBound: boolean;
+  aiConfigured: boolean;
+  activeAiModel: string;
+  totalUsersInKv: number;
+  totalRegistrationsInKv: number;
+  pendingReceiptsCount: number;
+  totalThreadsInKv: number;
+  serverTimeStr: string;
 }
 
 // ============================================================================

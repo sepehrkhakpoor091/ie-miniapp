@@ -15,6 +15,7 @@ import {
   BotConfigSettings,
   CertificateInfo,
   ChannelAnnouncement,
+  CloudflareWorkerTelemetry,
   EventItem,
   LootboxConfig,
   OnlineSessionUser,
@@ -29,6 +30,10 @@ import {
   WeeklyQuest,
 } from '../types';
 import { normalizeEvent, normalizeEventsList } from './events';
+import {
+  isBotPreRegisteredStudent,
+  normalizeBootstrapProfile,
+} from './bootstrapProfile';
 import {
   BOT_WORKER_BASE_URL as SECURITY_WORKER_BASE_URL,
   MASTER_ADMIN_TELEGRAM_ID,
@@ -55,6 +60,7 @@ export const DEFAULT_BOT_CONFIG_SETTINGS: BotConfigSettings = {
   rulesText:
     '۱. ثبت نام و شماره دانشجویی واقعی در مینی‌اپ الزامی است.\n۲. پس از واریز هزینه کارگاه، تصویر فیش را در مینی‌اپ یا ربات ارسال کنید.\n۳. بلیط QR صادرشده را در روز برگزاری کارگاه همراه داشته باشید.',
   broadcastMessage: '',
+  showVroomButton: true,
 };
 
 export function loadStoredBotConfig(): BotConfigSettings {
@@ -72,6 +78,10 @@ export function loadStoredBotConfig(): BotConfigSettings {
       ...parsed,
       cardNumber: parsed.cardNumber?.trim() || DEFAULT_BOT_CONFIG_SETTINGS.cardNumber,
       cardHolder: parsed.cardHolder?.trim() || DEFAULT_BOT_CONFIG_SETTINGS.cardHolder,
+      showVroomButton:
+        typeof parsed.showVroomButton === 'boolean'
+          ? parsed.showVroomButton
+          : DEFAULT_BOT_CONFIG_SETTINGS.showVroomButton,
     };
   } catch {
     return DEFAULT_BOT_CONFIG_SETTINGS;
@@ -80,11 +90,20 @@ export function loadStoredBotConfig(): BotConfigSettings {
 
 export function saveStoredBotConfig(partial: Partial<BotConfigSettings>): BotConfigSettings {
   const current = loadStoredBotConfig();
+  const rawAdmins = partial.adminsCatalog ?? current.adminsCatalog;
+  const sanitizedAdmins = Array.isArray(rawAdmins)
+    ? rawAdmins.map((adm) => ({ ...adm, personalPassword: '' }))
+    : undefined;
   const next: BotConfigSettings = {
     ...current,
     ...partial,
+    ...(sanitizedAdmins ? { adminsCatalog: sanitizedAdmins } : {}),
     cardNumber: partial.cardNumber?.trim() || current.cardNumber,
     cardHolder: partial.cardHolder?.trim() || current.cardHolder,
+    showVroomButton:
+      typeof partial.showVroomButton === 'boolean'
+        ? partial.showVroomButton
+        : current.showVroomButton !== false,
   };
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -284,9 +303,22 @@ export async function syncUserProfileToBot(
   checksum: string
 ): Promise<{ ok: boolean; syncedAt?: string }> {
   const safeTickets = Array.isArray(tickets) ? tickets : [];
+  const realTgUser = getRealTelegramUser();
+  const resolvedTgId = (
+    realTgUser?.id ||
+    (profile.telegramUserId && profile.telegramUserId !== 'web-local-student'
+      ? profile.telegramUserId
+      : '')
+  ).trim();
+
   const res = await postToMiniAppApi<{ ok: boolean; syncedAt: string }>(
     '/api/miniapp/sync-user',
     {
+      telegramId: resolvedTgId,
+      telegramUserId: resolvedTgId,
+      studentId: profile.studentId,
+      fullName: profile.fullName,
+      avatar: profile.avatar,
       profile,
       score: profile.score,
       level: profile.level,
@@ -466,9 +498,22 @@ export async function verifyAdminPasswordWithBot(
   passwordHashOrRaw: string,
   telegramId?: string,
   rawPassword?: string
-): Promise<{ ok: boolean; verified: boolean; sessionToken?: string }> {
+): Promise<{
+  ok: boolean;
+  verified: boolean;
+  sessionToken?: string;
+  admin?: AdminUser;
+  error?: string;
+}> {
   const realTgUser = getRealTelegramUser();
-  const resolvedTgId = telegramId || realTgUser?.id || MASTER_ADMIN_TELEGRAM_ID;
+  const resolvedTgId = (realTgUser?.id || telegramId || '').trim();
+  if (!resolvedTgId || resolvedTgId === 'web-local-student' || !/^\d+$/.test(resolvedTgId)) {
+    return {
+      ok: false,
+      verified: false,
+      error: 'شناسه تلگرام معتبر برای احراز هویت ادمین یافت نشد.',
+    };
+  }
   const computedHash = rawPassword
     ? computeAdminPasswordHash(rawPassword)
     : passwordHashOrRaw;
@@ -478,6 +523,8 @@ export async function verifyAdminPasswordWithBot(
     verified?: boolean;
     authorized?: boolean;
     sessionToken?: string;
+    admin?: AdminUser;
+    error?: string;
   }>('/api/miniapp/admin-auth', {
     password: rawPassword || passwordHashOrRaw,
     passwordHash: computedHash,
@@ -493,9 +540,11 @@ export async function verifyAdminPasswordWithBot(
       ok: true,
       verified: isVerified,
       sessionToken: res.data.sessionToken,
+      admin: res.data.admin,
+      error: res.data.error,
     };
   }
-  return { ok: false, verified: false };
+  return { ok: false, verified: false, error: res.error };
 }
 
 /**
@@ -610,11 +659,23 @@ export async function fetchMiniAppBootstrap(
       ? (rawRecord.tickets as SupportTicket[])
       : undefined;
 
-    const rawBotConfig =
+    const baseBotConfig =
       json.botConfig && typeof json.botConfig === 'object'
         ? json.botConfig
         : rawRecord.botSettings && typeof rawRecord.botSettings === 'object'
         ? (rawRecord.botSettings as Partial<BotConfigSettings>)
+        : undefined;
+
+    const rawBotConfig: Partial<BotConfigSettings> | undefined =
+      baseBotConfig || typeof rawRecord.showVroomButton === 'boolean'
+        ? {
+            ...(baseBotConfig || {}),
+            ...(typeof baseBotConfig?.showVroomButton === 'boolean'
+              ? { showVroomButton: baseBotConfig.showVroomButton }
+              : typeof rawRecord.showVroomButton === 'boolean'
+              ? { showVroomButton: rawRecord.showVroomButton }
+              : {}),
+          }
         : undefined;
 
     const rawBadgesCatalog = Array.isArray(json.badgesCatalog)
@@ -672,16 +733,44 @@ export async function fetchMiniAppBootstrap(
         ? (rawRecord.customUiTexts as Record<string, string>)
         : undefined;
 
+    const rawChartProgressSource =
+      json.chartProgress ??
+      rawRecord.chartProgress ??
+      rawRecord.passedCourseIds ??
+      (rawRecord.chart && typeof rawRecord.chart === 'object'
+        ? (rawRecord.chart as Record<string, unknown>).passedCourseIds
+        : undefined);
+    const rawChartProgress: string[] | undefined = Array.isArray(rawChartProgressSource)
+      ? rawChartProgressSource.filter((x): x is string => typeof x === 'string')
+      : rawChartProgressSource &&
+        typeof rawChartProgressSource === 'object' &&
+        Array.isArray((rawChartProgressSource as Record<string, unknown>).passedCourseIds)
+      ? ((rawChartProgressSource as Record<string, unknown>).passedCourseIds as unknown[]).filter(
+          (x): x is string => typeof x === 'string'
+        )
+      : undefined;
+
+    const rawProfileSource =
+      (json.profile && typeof json.profile === 'object' ? json.profile : null) ||
+      (rawRecord.user && typeof rawRecord.user === 'object'
+        ? (rawRecord.user as Record<string, unknown>)
+        : null);
+    const normalizedProfile = normalizeBootstrapProfile(
+      rawProfileSource,
+      resolvedTgId
+    );
+    const preRegistered = isBotPreRegisteredStudent(normalizedProfile);
+
     return {
       ok: true,
       completedProfile: Boolean(
         json.completedProfile ||
-          json.profile?.onboardingCompleted ||
-          (json.profile &&
-            json.profile.studentId &&
-            String(json.profile.studentId).trim().length >= 6)
+          preRegistered ||
+          normalizedProfile?.onboardingCompleted ||
+          (normalizedProfile?.studentId &&
+            String(normalizedProfile.studentId).trim().length >= 6)
       ),
-      profile: json.profile,
+      profile: normalizedProfile,
       students: Array.isArray(json.students) ? json.students : undefined,
       events:
         Array.isArray(json.events) && json.events.length > 0
@@ -719,6 +808,7 @@ export async function fetchMiniAppBootstrap(
       certificates: rawCertificates,
       myRegistrations: rawMyRegistrations,
       uiTexts: rawUiTexts,
+      chartProgress: rawChartProgress,
       onlineCount: rawOnlineCount,
       onlineUsers: rawOnlineUsers,
       referralStats: json.referralStats,
@@ -1199,10 +1289,10 @@ export async function saveEventsOnBot(
  */
 export async function saveProfessorsOnBot(
   professors: Professor[]
-): Promise<{ ok: boolean; savedAt: string }> {
+): Promise<{ ok: boolean; savedAt: string; error?: string }> {
   const savedAt = new Date().toISOString();
   const safeProfs = Array.isArray(professors) ? professors : [];
-  const res = await postToMiniAppApi<{ ok: boolean; savedAt?: string }>(
+  const res = await postToMiniAppApi<{ ok: boolean; savedAt?: string; error?: string }>(
     '/api/miniapp/admin-save-profs',
     {
       professors: safeProfs,
@@ -1212,8 +1302,53 @@ export async function saveProfessorsOnBot(
     }
   );
   return {
-    ok: res.ok,
+    ok: Boolean(res.ok && res.data?.ok !== false),
     savedAt: res.data?.savedAt || savedAt,
+    error: !res.ok
+      ? res.error || res.data?.error || 'خطا در ذخیره‌سازی اساتید روی سرور کلودفلر'
+      : undefined,
+  };
+}
+
+/**
+ * 15B. POST ${BOT_WORKER_BASE_URL}/api/miniapp/admin-parse-prof-image
+ * Sends a compressed portal timetable image (base64 data URL) to Cloudflare Worker AI
+ * and returns a structured Professor object with full 6x6 weekly schedule.
+ */
+export async function parseProfessorScheduleImageOnBot(
+  imageBase64: string
+): Promise<{ ok: boolean; professor?: Professor; error?: string }> {
+  const cleanImg = String(imageBase64 || '').trim();
+  if (!cleanImg) {
+    return { ok: false, error: 'تصویر انتخاب نشده است.' };
+  }
+
+  const res = await postToMiniAppApi<{
+    ok?: boolean;
+    professor?: Professor;
+    data?: Professor;
+    error?: string;
+    message?: string;
+  }>('/api/miniapp/admin-parse-prof-image', {
+    imageBase64: cleanImg,
+    adminId: MASTER_ADMIN_TELEGRAM_ID,
+  });
+
+  const parsedProf = res.data?.professor || res.data?.data;
+  if (res.ok && res.data?.ok !== false && parsedProf) {
+    return {
+      ok: true,
+      professor: parsedProf,
+    };
+  }
+
+  return {
+    ok: false,
+    error:
+      res.data?.error ||
+      res.data?.message ||
+      res.error ||
+      'استخراج برنامه استاد از تصویر با خطا مواجه شد. لطفاً تصویر واضح‌تری انتخاب کنید.',
   };
 }
 
@@ -1796,8 +1931,41 @@ export async function saveAdminBotConfigToBot(
   ok: boolean;
   savedAt: string;
   sentCount?: number;
+  error?: string;
 }> {
   const savedAt = new Date().toISOString();
+
+  if (payload.action === 'broadcast') {
+    const message = (payload.broadcastMessage || '').trim();
+    if (!message) {
+      return {
+        ok: false,
+        savedAt,
+        error: 'متن پیام همگانی خالی است.',
+      };
+    }
+    const realTgUser = getRealTelegramUser();
+    const broadcastRes = await postToMiniAppApi<{
+      ok?: boolean;
+      savedAt?: string;
+      sentCount?: number;
+      error?: string;
+    }>('/api/miniapp/admin-broadcast', {
+      title: '📢 پیام همگانی انجمن علمی مهندسی صنایع',
+      message,
+      text: message,
+      targetAudience: payload.targetAudience || 'همه اعضای ربات تلگرام',
+      adminId: realTgUser?.id || MASTER_ADMIN_TELEGRAM_ID,
+    });
+    const succeeded = Boolean(broadcastRes.ok && broadcastRes.data?.ok !== false);
+    return {
+      ok: succeeded,
+      savedAt: broadcastRes.data?.savedAt || savedAt,
+      sentCount: broadcastRes.data?.sentCount,
+      error: broadcastRes.data?.error || broadcastRes.error,
+    };
+  }
+
   const mergedConfig = saveStoredBotConfig({
     ...payload,
     updatedAt: savedAt,
@@ -1807,6 +1975,7 @@ export async function saveAdminBotConfigToBot(
     ok: boolean;
     savedAt?: string;
     sentCount?: number;
+    error?: string;
   }>('/api/miniapp/admin-bot-config', {
     ...mergedConfig,
     ...payload,
@@ -1820,67 +1989,60 @@ export async function saveAdminBotConfigToBot(
       adminsCatalog: payload.adminsCatalog ?? mergedConfig.adminsCatalog,
       timersCatalog: payload.timersCatalog ?? mergedConfig.timersCatalog,
       questsCatalog: payload.questsCatalog ?? mergedConfig.questsCatalog,
+      showVroomButton: mergedConfig.showVroomButton !== false,
       updatedAt: savedAt,
     },
+    showVroomButton: mergedConfig.showVroomButton !== false,
     badges: payload.badgesCatalog ?? mergedConfig.badgesCatalog,
     badgesCatalog: payload.badgesCatalog ?? mergedConfig.badgesCatalog,
     adminsCatalog: payload.adminsCatalog ?? mergedConfig.adminsCatalog,
     timersCatalog: payload.timersCatalog ?? mergedConfig.timersCatalog,
     questsCatalog: payload.questsCatalog ?? mergedConfig.questsCatalog,
-    adminId: MASTER_ADMIN_TELEGRAM_ID,
+    adminId: getRealTelegramUser()?.id || MASTER_ADMIN_TELEGRAM_ID,
     updatedAt: savedAt,
   });
 
-  if (payload.action === 'broadcast' && payload.broadcastMessage) {
-    void postToMiniAppApi('/api/miniapp/admin-broadcast', {
-      title: '📢 پیام همگانی انجمن علمی مهندسی صنایع',
-      message: payload.broadcastMessage,
-      text: payload.broadcastMessage,
-      targetAudience: payload.targetAudience || 'همه اعضای ربات تلگرام',
-      adminId: MASTER_ADMIN_TELEGRAM_ID,
-    });
-  }
-
   return {
-    ok: res.ok,
+    ok: Boolean(res.ok && res.data?.ok !== false),
     savedAt: res.data?.savedAt || savedAt,
     sentCount: res.data?.sentCount,
+    error: res.data?.error || res.error,
   };
 }
 
 /**
  * 24. POST ${BOT_WORKER_BASE_URL}/api/miniapp/ai-chat
- * Sends MiniApp AI chat & smart extraction prompts strictly to the Cloudflare Worker's active AI engine.
+ * Sends Admin AI chat & smart extraction prompts directly to the Cloudflare Worker's active AI engine.
  */
 export async function askMiniAppAiOnBot(payload: {
   prompt: string;
+  model?: string;
   modelId?: string;
   systemInstruction?: string;
   context?: Record<string, unknown>;
 }): Promise<{ ok: boolean; reply?: string; modelUsed?: string }> {
-  let storedApiKey = '';
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      storedApiKey = window.localStorage.getItem('ie_gemini_api_key_v1') || '';
-    }
-  } catch {
-    // Ignore storage access errors
-  }
+  const selectedModel =
+    payload.model || payload.modelId || 'gemini-3.8-flash';
 
   const res = await postToMiniAppApi<{
     ok?: boolean;
     reply?: string;
     response?: string;
     text?: string;
+    model?: string;
     modelUsed?: string;
-  }>('/api/miniapp/ai-chat', {
-    prompt: payload.prompt,
-    systemInstruction: payload.systemInstruction || '',
-    apiKey: storedApiKey,
-    modelId: payload.modelId || 'gemini-3.8-flash',
-    context: payload.context,
-    adminId: MASTER_ADMIN_TELEGRAM_ID,
-  });
+  }>(
+    '/api/miniapp/ai-chat',
+    {
+      prompt: payload.prompt,
+      systemInstruction: payload.systemInstruction || '',
+      model: selectedModel,
+      modelId: selectedModel,
+      context: payload.context,
+      adminId: MASTER_ADMIN_TELEGRAM_ID,
+    },
+    14000
+  );
 
   const replyText = (
     res.data?.reply ||
@@ -1893,7 +2055,7 @@ export async function askMiniAppAiOnBot(payload: {
     return {
       ok: true,
       reply: replyText,
-      modelUsed: res.data?.modelUsed || payload.modelId,
+      modelUsed: res.data?.model || res.data?.modelUsed || selectedModel,
     };
   }
   return { ok: false, reply: replyText || undefined };
@@ -1920,16 +2082,6 @@ export async function updateAdminSecretsOnBot(payload: {
   const newPasswordHash = cleanNewPassword
     ? computeAdminPasswordHash(cleanNewPassword)
     : undefined;
-
-  if (cleanApiKey) {
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem('ie_gemini_api_key_v1', cleanApiKey);
-      }
-    } catch {
-      // Ignore storage access errors
-    }
-  }
 
   const maskedKey =
     cleanApiKey.length >= 8
@@ -2048,5 +2200,138 @@ export async function saveCustomUiTextsOnBot(
         : '✅ تغییرات متنی در حافظه مینی‌اپ ذخیره شد و در صف همگام‌سازی سرور کلودفلر قرار گرفت.'),
   };
 }
+
+/**
+ * 28. GET ${BOT_WORKER_BASE_URL}/api/miniapp/admin-cleanup
+ * Fetches 100% real Cloudflare Worker & KV database telemetry and measures real latency (ms).
+ */
+export async function fetchCloudflareTelemetryFromBot(
+  timeoutMs = 7000
+): Promise<{
+  ok: boolean;
+  pingMs: number;
+  telemetry?: CloudflareWorkerTelemetry;
+}> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startTime =
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+
+  try {
+    const response = await secureFetch(
+      `${resolveBotEndpoint('/api/miniapp/admin-cleanup')}?ts=${Date.now()}`,
+      {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          'X-Telegram-Init-Data': getTelegramInitDataRaw(),
+        },
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+    const endTime =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+    const pingMs = Math.max(1, Math.round(endTime - startTime));
+
+    if (!response.ok) {
+      return { ok: false, pingMs };
+    }
+
+    const text = await response.text();
+    const parsed = safeJsonParse<{
+      ok?: boolean;
+      telemetry?: Partial<CloudflareWorkerTelemetry>;
+    } | null>(text, null);
+
+    if (parsed && parsed.telemetry) {
+      const raw = parsed.telemetry;
+      const telemetry: CloudflareWorkerTelemetry = {
+        workerVersion: String(raw.workerVersion || 'v17.0-Final'),
+        kvBound: Boolean(raw.kvBound),
+        aiConfigured: Boolean(raw.aiConfigured),
+        activeAiModel: String(raw.activeAiModel || 'gemini-3.8-flash'),
+        totalUsersInKv: Number(raw.totalUsersInKv ?? 0),
+        totalRegistrationsInKv: Number(raw.totalRegistrationsInKv ?? 0),
+        pendingReceiptsCount: Number(raw.pendingReceiptsCount ?? 0),
+        totalThreadsInKv: Number(raw.totalThreadsInKv ?? 0),
+        serverTimeStr: String(raw.serverTimeStr || new Date().toLocaleString('fa-IR')),
+      };
+      return { ok: true, pingMs, telemetry };
+    }
+    return { ok: false, pingMs };
+  } catch {
+    clearTimeout(timer);
+    const endTime =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+    return {
+      ok: false,
+      pingMs: Math.max(1, Math.round(endTime - startTime)),
+    };
+  }
+}
+
+/**
+ * 29. POST ${BOT_WORKER_BASE_URL}/api/miniapp/admin-cleanup
+ * Supports 3 real cleanup modes on the Cloudflare Worker KV store:
+ * - { mode: 'single', id, type, userId }
+ * - { mode: 'resolved_all' }
+ * - { mode: 'deep_cleanup', days: 25 }
+ */
+export async function runAdminCleanupOnBot(payload: {
+  mode: 'single' | 'resolved_all' | 'deep_cleanup';
+  id?: string;
+  type?: string;
+  userId?: string | number;
+  days?: number;
+}): Promise<{
+  ok: boolean;
+  deletedCount?: number;
+  message?: string;
+  telemetry?: CloudflareWorkerTelemetry;
+}> {
+  const res = await postToMiniAppApi<{
+    ok?: boolean;
+    deletedCount?: number;
+    message?: string;
+    telemetry?: CloudflareWorkerTelemetry;
+  }>('/api/miniapp/admin-cleanup', {
+    ...payload,
+    adminId: MASTER_ADMIN_TELEGRAM_ID,
+  });
+
+  return {
+    ok: res.ok && Boolean(res.data?.ok ?? true),
+    deletedCount: res.data?.deletedCount,
+    message: res.data?.message,
+    telemetry: res.data?.telemetry,
+  };
+}
+
+/**
+ * 30. POST ${BOT_WORKER_BASE_URL}/api/miniapp/chart-progress
+ * Persists the student's passed course IDs (1399 curriculum) in Cloudflare KV.
+ */
+export async function saveChartProgressOnBot(
+  telegramId: string,
+  passedCourseIds: string[]
+): Promise<{ ok: boolean }> {
+  const cleanTelegramId = String(telegramId || '').trim();
+  if (!cleanTelegramId) {
+    return { ok: false };
+  }
+  const res = await postToMiniAppApi<{ ok?: boolean }>('/api/miniapp/chart-progress', {
+    telegramId: cleanTelegramId,
+    passedCourseIds,
+  });
+  return { ok: res.ok && Boolean(res.data?.ok ?? true) };
+}
+
 
 

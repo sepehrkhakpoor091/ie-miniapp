@@ -2,7 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ADMIN_LOOTI_SYSTEM_INSTRUCTION,
-  getSafeApiKey,
   parseRawProfessorScheduleDeterministic,
   parseMultiProfessorSchedules,
   parseNaturalLanguageTimerDeterministic,
@@ -14,14 +13,12 @@ import {
 } from './apiBridge.ts';
 
 describe('adminAiService safety, server AI routes, and visual text editor helpers', () => {
-  it('getSafeApiKey safely reads ie_gemini_api_key_v1 or returns empty string in non-DOM env', () => {
-    const key = getSafeApiKey();
-    assert.equal(key, '');
-  });
-
-  it('resolveBotEndpoint resolves /api/miniapp/ai-chat, /api/miniapp/admin-update-secrets, and /api/miniapp/admin-save-ui-texts', () => {
+  it('resolveBotEndpoint resolves /api/miniapp/ai-chat, /api/miniapp/admin-cleanup, /api/miniapp/admin-update-secrets, and /api/miniapp/admin-save-ui-texts', () => {
     assert.ok(
       resolveBotEndpoint('/api/miniapp/ai-chat').endsWith('/api/miniapp/ai-chat')
+    );
+    assert.ok(
+      resolveBotEndpoint('/api/miniapp/admin-cleanup').endsWith('/api/miniapp/admin-cleanup')
     );
     assert.ok(
       resolveBotEndpoint('/api/miniapp/admin-update-secrets').endsWith(
@@ -62,14 +59,14 @@ describe('adminAiService safety, server AI routes, and visual text editor helper
     const list = parseMultiProfessorSchedules(raw);
     assert.equal(list.length, 1);
     assert.ok(list[0].name.includes('دکتر علی رضایی'));
-    assert.ok(list[0].title.includes('دانشیار'));
-    assert.ok(list[0].office.includes('اتاق ۳۱۲'));
+    assert.ok((list[0].title || '').includes('دانشیار'));
+    assert.ok((list[0].office || list[0].officeRoom || '').includes('اتاق ۳۱۲'));
     assert.ok(list[0].officeHours.includes('یکشنبه‌ها ساعت ۱۰ تا ۱۲'));
-    assert.equal(list[0].courses.length, 2);
-    assert.equal(list[0].courses[0].name, 'تحقیق در عملیات ۱');
-    assert.ok(list[0].courses[0].room.includes('کلاس ۲۰۴'));
-    assert.equal(list[0].courses[1].name, 'کنترل کیفیت');
-    assert.ok(list[0].courses[1].room.includes('کلاس ۱۰۱'));
+    assert.equal(list[0].courses?.length, 2);
+    assert.equal(list[0].courses?.[0]?.name, 'تحقیق در عملیات ۱');
+    assert.ok((list[0].courses?.[0]?.room || '').includes('کلاس ۲۰۴'));
+    assert.equal(list[0].courses?.[1]?.name, 'کنترل کیفیت');
+    assert.ok((list[0].courses?.[1]?.room || '').includes('کلاس ۱۰۱'));
   });
 
   it('parseNaturalLanguageTimerDeterministic parses weekly Persian reminder sentence', () => {

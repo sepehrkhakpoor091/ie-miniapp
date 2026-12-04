@@ -37,6 +37,7 @@ interface KycLockOverlayProps {
 
 export const KycLockOverlay: React.FC<KycLockOverlayProps> = ({
   status,
+  themeMode,
   onUpdateStatus,
   studentId = '---',
   fullName = 'دانشجوی مهندسی صنایع',
@@ -44,6 +45,7 @@ export const KycLockOverlay: React.FC<KycLockOverlayProps> = ({
   onSubmitKycCard,
   onRefreshFromServer,
 }) => {
+  const isNight = themeMode === 'night';
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -85,15 +87,16 @@ export const KycLockOverlay: React.FC<KycLockOverlayProps> = ({
   };
 
   const handleSubmitForReview = async () => {
-    if (!selectedImage) return;
+    if (!selectedImage || isSubmitting) return;
     setIsSubmitting(true);
+    setUploadError(null);
     playTick();
 
     const itemId = `kyc-${Date.now()}`;
     const trackingCode = `KYC-${Math.floor(1000 + Math.random() * 9000)}`;
 
     try {
-      await uploadKycCardToBot({
+      const res = await uploadKycCardToBot({
         itemId,
         studentId,
         studentName: fullName,
@@ -101,76 +104,146 @@ export const KycLockOverlay: React.FC<KycLockOverlayProps> = ({
         trackingCode,
         imageBase64: selectedImage,
       });
-    } catch {
-      // Keep local queue updated even if network is temporarily slow
-    }
 
-    setIsSubmitting(false);
-    onSubmitKycCard?.({
-      id: itemId,
-      studentId,
-      studentName: fullName,
-      cohortYear,
-      type: 'student_card',
-      title: `تایید کارت دانشجویی ورودی ${cohortYear} (${fullName})`,
-      trackingCode,
-      submittedAt: 'همین الان',
-      status: 'pending',
-      imageUrl: selectedImage,
-      receiptImageUrl: selectedImage,
-      imageBase64: selectedImage,
-    });
-    onUpdateStatus('pending_review');
-    playFanfare();
+      if (!res.ok) {
+        playError();
+        setUploadError('خطا در ارسال تصویر، لطفاً اینترنت خود را چک کرده و دوباره تلاش کنید');
+        return;
+      }
+
+      onSubmitKycCard?.({
+        id: itemId,
+        studentId,
+        studentName: fullName,
+        cohortYear,
+        type: 'student_card',
+        title: `تایید کارت دانشجویی ورودی ${cohortYear} (${fullName})`,
+        trackingCode,
+        submittedAt: 'همین الان',
+        status: 'pending',
+        imageUrl: selectedImage,
+        receiptImageUrl: selectedImage,
+        imageBase64: selectedImage,
+      });
+      onUpdateStatus('pending_review');
+      playFanfare();
+    } catch {
+      playError();
+      setUploadError('خطا در ارسال تصویر، لطفاً اینترنت خود را چک کرده و دوباره تلاش کنید');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col justify-between overflow-y-auto bg-[#0C121D] text-[#F6F1E7] p-4 sm:p-6 animate-fade-in select-none">
+    <div
+      className={`fixed inset-0 z-40 flex flex-col justify-between overflow-y-auto overflow-x-hidden p-4 sm:p-6 animate-fade-in select-none ${
+        isNight ? 'bg-[#0C121D] text-[#F6F1E7]' : 'bg-[#FAF7F0] text-[#14201B]'
+      }`}
+    >
       <div className="max-w-md mx-auto w-full my-auto py-6 space-y-5">
         {/* Shield / Mascot Header */}
         <div className="text-center space-y-3">
           <div className="relative inline-block">
-            <div className="w-24 h-24 mx-auto rounded-3xl bg-[#1A2424] border-2 border-[#D4AB58] flex items-center justify-center p-3 shadow-[0_0_25px_rgba(212,171,88,0.25)]">
+            <div
+              className={`w-24 h-24 mx-auto rounded-3xl border-2 border-[#D4AB58] flex items-center justify-center p-3 shadow-[0_0_25px_rgba(212,171,88,0.25)] ${
+                isNight ? 'bg-[#1A2424]' : 'bg-[#FFFFFF]'
+              }`}
+            >
               <PixelImage
                 filename="20_badge_shield.png"
                 alt="قفل احراز هویت"
                 className="w-16 h-16 object-contain"
               />
             </div>
-            <div className="absolute -bottom-2 -right-2 bg-[#9E2A2B] text-white p-1.5 rounded-full border-2 border-[#101622] shadow">
+            <div
+              className={`absolute -bottom-2 -right-2 bg-[#9E2A2B] text-white p-1.5 rounded-full border-2 shadow ${
+                isNight ? 'border-[#101622]' : 'border-[#FAF7F0]'
+              }`}
+            >
               <ShieldAlert className="w-4 h-4" />
             </div>
           </div>
 
           <div>
-            <h2 className="text-xl font-bold text-[#F6F1E7]">احراز هویت کارت دانشجویی فردوسی</h2>
-            <p className="text-xs text-[#91B5BE] mt-1">
+            <h2
+              className={`text-xl font-bold ${
+                isNight ? 'text-[#F6F1E7]' : 'text-[#14201B]'
+              }`}
+            >
+              احراز هویت کارت دانشجویی فردوسی
+            </h2>
+            <p
+              className={`text-xs mt-1 ${
+                isNight ? 'text-[#91B5BE]' : 'text-[#3D5249]'
+              }`}
+            >
               جهت حفظ امنیت سامانه انجمن مهندسی صنایع، دسترسی منوط به تایید تصویر کارت دانشجویی است.
             </p>
           </div>
         </div>
 
         {/* Student Info Pill */}
-        <div className="p-3.5 rounded-2xl bg-[#1A2424] border border-[#253247] flex items-center justify-between text-xs">
+        <div
+          className={`p-3.5 rounded-2xl border flex items-center justify-between text-xs ${
+            isNight
+              ? 'bg-[#1A2424] border-[#253247]'
+              : 'bg-[#FFFFFF] border-[#C8BFA8] shadow-sm'
+          }`}
+        >
           <div>
-            <span className="opacity-60 block text-[10px]">دانشجوی متقاضی:</span>
-            <span className="font-bold text-[#F6F1E7]">{fullName}</span>
+            <span className="opacity-65 block text-[10px]">دانشجوی متقاضی:</span>
+            <span
+              className={`font-bold ${
+                isNight ? 'text-[#F6F1E7]' : 'text-[#14201B]'
+              }`}
+            >
+              {fullName}
+            </span>
           </div>
           <div className="text-left">
-            <span className="opacity-60 block text-[10px]">شماره دانشجویی:</span>
-            <span className="font-bold font-mono text-[#D4AB58] tracking-wider">{studentId}</span>
+            <span className="opacity-65 block text-[10px]">شماره دانشجویی:</span>
+            <span
+              className={`font-bold font-mono tracking-wider ${
+                isNight ? 'text-[#D4AB58]' : 'text-[#8F6B24]'
+              }`}
+            >
+              {studentId}
+            </span>
           </div>
         </div>
 
         {/* Body by Status */}
         {status === 'pending_review' ? (
-          <div className="p-5 rounded-2xl bg-[#16576B]/20 border border-[#16576B] text-center space-y-3">
-            <div className="w-12 h-12 mx-auto rounded-full bg-[#16576B]/40 flex items-center justify-center text-[#91B5BE]">
+          <div
+            className={`p-5 rounded-2xl border text-center space-y-3 ${
+              isNight
+                ? 'bg-[#16576B]/20 border-[#16576B]'
+                : 'bg-[#E9F3F5] border-[#78A6B2]'
+            }`}
+          >
+            <div
+              className={`w-12 h-12 mx-auto rounded-full flex items-center justify-center ${
+                isNight
+                  ? 'bg-[#16576B]/40 text-[#91B5BE]'
+                  : 'bg-[#16576B]/15 text-[#16576B]'
+              }`}
+            >
               <Clock className="w-6 h-6 animate-spin" style={{ animationDuration: '6s' }} />
             </div>
             <div>
-              <h3 className="font-bold text-sm text-[#91B5BE]">مدارک شما در صف بررسی انجمن علمی مهندسی صنایع قرار دارد</h3>
-              <p className="text-xs text-zinc-300 mt-1 leading-relaxed">
+              <h3
+                className={`font-bold text-sm ${
+                  isNight ? 'text-[#91B5BE]' : 'text-[#134B5C]'
+                }`}
+              >
+                مدارک شما در صف بررسی انجمن علمی مهندسی صنایع قرار دارد
+              </h3>
+              <p
+                className={`text-xs mt-1 leading-relaxed ${
+                  isNight ? 'text-zinc-300' : 'text-[#2D443B]'
+                }`}
+              >
                 تصویر کارت دانشجویی شما با موفقیت دریافت و به کارتابل ادمین در ربات تلگرام و مینی‌اپ ارسال شد. به محض تایید توسط ادمین (در ربات یا مینی‌اپ)، حساب شما به صورت خودکار و آنی فعال می‌شود.
               </p>
             </div>
@@ -200,28 +273,78 @@ export const KycLockOverlay: React.FC<KycLockOverlayProps> = ({
                   : '🔄 بررسی فوری وضعیت تایید از سرور ربات'}
               </PushButton>
             )}
-            <div className="pt-2 border-t border-white/10">
-              <span className="text-[11px] text-zinc-400">وضعیت: همگام‌سازی زنده با ربات انجمن علمی مهندسی صنایع (@Isefum)</span>
+            <div
+              className={`pt-2 border-t ${
+                isNight ? 'border-white/10' : 'border-[#16576B]/20'
+              }`}
+            >
+              <span
+                className={`text-[11px] ${
+                  isNight ? 'text-zinc-400' : 'text-[#3D5249]'
+                }`}
+              >
+                وضعیت: همگام‌سازی زنده با ربات انجمن علمی مهندسی صنایع (@Isefum)
+              </span>
             </div>
           </div>
         ) : (
-          <div className="p-5 rounded-2xl bg-[#1A2424] border border-[#253247] space-y-4">
-            <div className="flex items-center gap-2 text-xs text-[#D4AB58] font-bold">
-              <IdCard className="w-4 h-4" />
+          <div
+            className={`p-5 rounded-2xl border space-y-4 ${
+              isNight
+                ? 'bg-[#1A2424] border-[#253247]'
+                : 'bg-[#FFFFFF] border-[#C8BFA8] shadow-sm'
+            }`}
+          >
+            <div
+              className={`flex items-center gap-2 text-xs font-bold ${
+                isNight ? 'text-[#D4AB58]' : 'text-[#8F6B24]'
+              }`}
+            >
+              <IdCard className="w-4 h-4 shrink-0" />
               <span>بارگذاری تصویر کارت فیزیکی دانشجویی (JPG / PNG / WebP حداکثر ۴ مگابایت)</span>
             </div>
 
             {uploadError && (
-              <div className="p-3 rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/40 text-[#EF4444] text-xs font-bold leading-5">
-                {uploadError}
+              <div
+                className={`p-3 rounded-xl border text-xs font-bold leading-5 space-y-2 ${
+                  isNight
+                    ? 'bg-[#EF4444]/15 border-[#EF4444]/40 text-[#FCA5A5]'
+                    : 'bg-rose-50 border-rose-300 text-rose-700'
+                }`}
+              >
+                <div>{uploadError}</div>
+                {selectedImage && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={handleSubmitForReview}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-black transition-colors cursor-pointer ${
+                      isNight
+                        ? 'bg-[#EF4444]/25 hover:bg-[#EF4444]/35 text-white border border-[#EF4444]/50'
+                        : 'bg-rose-600 hover:bg-rose-700 text-white'
+                    }`}
+                  >
+                    🔄 تلاش مجدد
+                  </button>
+                )}
               </div>
             )}
 
             {/* Upload Zone */}
-            <div className="border-2 border-dashed border-[#253247] hover:border-[#D4AB58] rounded-xl p-4 text-center transition-colors">
+            <div
+              className={`border-2 border-dashed hover:border-[#D4AB58] rounded-xl p-4 text-center transition-colors ${
+                isNight
+                  ? 'border-[#253247] bg-[#101622]/40'
+                  : 'border-[#C8BFA8] bg-[#FAF7F0]'
+              }`}
+            >
               {selectedImage ? (
                 <div className="space-y-3">
-                  <div className="h-32 rounded-lg bg-black/40 flex items-center justify-center p-2 relative overflow-hidden border border-emerald-500/40">
+                  <div
+                    className={`h-32 rounded-lg flex items-center justify-center p-2 relative overflow-hidden border border-emerald-500/40 ${
+                      isNight ? 'bg-black/40' : 'bg-[#EAE3D2]/60'
+                    }`}
+                  >
                     <img
                       src={selectedImage}
                       alt="پیش‌نمایش کارت دانشجویی"
@@ -229,11 +352,20 @@ export const KycLockOverlay: React.FC<KycLockOverlayProps> = ({
                     />
                   </div>
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-emerald-400 font-bold">✓ تصویر کارت تایید باینری شد و آماده ارسال است</span>
+                    <span
+                      className={`font-bold ${
+                        isNight ? 'text-emerald-400' : 'text-emerald-700'
+                      }`}
+                    >
+                      ✓ تصویر کارت تایید باینری شد و آماده ارسال است
+                    </span>
                     <button
                       type="button"
-                      onClick={() => setSelectedImage(null)}
-                      className="text-[#E77F6E] underline hover:opacity-80 cursor-pointer"
+                      onClick={() => {
+                        setSelectedImage(null);
+                        setUploadError(null);
+                      }}
+                      className="text-[#D95D4E] underline hover:opacity-80 cursor-pointer font-bold"
                     >
                       تغییر تصویر
                     </button>
@@ -241,12 +373,26 @@ export const KycLockOverlay: React.FC<KycLockOverlayProps> = ({
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <Upload className="w-8 h-8 mx-auto text-[#91B5BE]" />
-                  <p className="text-xs text-zinc-300">
+                  <Upload
+                    className={`w-8 h-8 mx-auto ${
+                      isNight ? 'text-[#91B5BE]' : 'text-[#354B40]'
+                    }`}
+                  />
+                  <p
+                    className={`text-xs ${
+                      isNight ? 'text-zinc-300' : 'text-[#3D5249]'
+                    }`}
+                  >
                     تصویر واضح از روی کارت دانشجویی دانشگاه فردوسی مشهد بارگذاری نمایید
                   </p>
                   <div className="flex items-center justify-center gap-2 pt-2">
-                    <label className="cursor-pointer px-4 py-2 rounded-xl bg-[#253247] hover:bg-[#2F3F59] text-xs font-bold text-[#F6F1E7] border border-[#354661] transition-all">
+                    <label
+                      className={`cursor-pointer px-4 py-2 rounded-xl text-xs font-bold border transition-all ${
+                        isNight
+                          ? 'bg-[#253247] hover:bg-[#2F3F59] text-[#F6F1E7] border-[#354661]'
+                          : 'bg-[#354B40] hover:bg-[#2B3D34] text-[#FAF7F0] border-[#26372F]'
+                      }`}
+                    >
                       انتخاب فایل تصویر کارت دانشجویی
                       <input
                         type="file"
@@ -274,7 +420,7 @@ export const KycLockOverlay: React.FC<KycLockOverlayProps> = ({
       </div>
 
       {/* Footer support notice */}
-      <div className="text-center text-[11px] opacity-60 pb-2">
+      <div className="text-center text-[11px] opacity-65 pb-2">
         کانال رسمی انجمن علمی مهندسی صنایع دانشگاه فردوسی مشهد (@Isefum)
       </div>
     </div>

@@ -132,6 +132,9 @@ interface OnboardingModalProps {
   existingStudents?: AdminStudentDossier[];
   onDisputeSubmitted?: (ticket: StudentIdDisputeTicket) => void;
   onRefreshFromServer?: () => Promise<void> | void;
+  /** Single-step avatar-only mode for students already registered/verified in the Telegram Bot */
+  avatarOnlyMode?: boolean;
+  onCompleteAvatarOnly?: (selectedAvatar: string) => Promise<void> | void;
 }
 
 export const OnboardingModal: React.FC<OnboardingModalProps> = ({
@@ -144,9 +147,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   existingStudents = [],
   onDisputeSubmitted,
   onRefreshFromServer,
+  avatarOnlyMode = false,
+  onCompleteAvatarOnly,
 }) => {
   const isNight = themeMode === 'night';
   const [step, setStep] = useState(1);
+  const [isSavingAvatarOnly, setIsSavingAvatarOnly] = useState(false);
 
   const availableAvatars =
     Array.isArray(studentAvatars) && studentAvatars.length > 0
@@ -224,8 +230,16 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       setIsDuplicateStudentId(false);
       setShowDisputeForm(false);
       setDisputeSuccessMsg('');
+      if (avatarOnlyMode) {
+        setStep(1);
+        setSelectedAvatar(
+          currentProfile.avatar && currentProfile.avatar.trim()
+            ? currentProfile.avatar
+            : availableAvatars[0]?.imageUrl || '01_avatar_boy.png'
+        );
+      }
     }
-  }, [isOpen, currentProfile.onboardingCompleted, currentProfile.studentId]);
+  }, [isOpen, avatarOnlyMode, currentProfile.onboardingCompleted, currentProfile.studentId]);
 
   if (!isOpen) return null;
 
@@ -233,6 +247,168 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     setSelectedAvatar(avatar);
     playTick();
   };
+
+  const handleConfirmAvatarOnly = async () => {
+    if (isSavingAvatarOnly) return;
+    setIsSavingAvatarOnly(true);
+    try {
+      const chosenAvatar =
+        selectedAvatar || availableAvatars[0]?.imageUrl || '01_avatar_boy.png';
+      playFanfare();
+      if (onCompleteAvatarOnly) {
+        await onCompleteAvatarOnly(chosenAvatar);
+      } else {
+        onComplete({ avatar: chosenAvatar, onboardingCompleted: true });
+      }
+      onClose();
+    } finally {
+      setIsSavingAvatarOnly(false);
+    }
+  };
+
+  if (avatarOnlyMode) {
+    const displayName =
+      (currentProfile.fullName || '').trim() &&
+      currentProfile.fullName !== 'دانشجوی مهندسی صنایع'
+        ? currentProfile.fullName.trim()
+        : (currentProfile.firstName || 'دانشجوی عزیز').trim();
+    const displayStudentId = (currentProfile.studentId || '').trim();
+    const displayCohort = (currentProfile.cohortYear || '').trim();
+
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in select-none">
+        <div
+          className={`w-full max-w-md rounded-3xl border overflow-hidden flex flex-col max-h-[92vh] shadow-2xl ${
+            isNight
+              ? 'bg-[#141C24] border-[#253247] text-[#F6F1E7]'
+              : 'bg-[#FAF7F0] border-[#C8BFA8] text-[#14201B]'
+          }`}
+        >
+          {/* Compact Verified Welcome Header */}
+          <div
+            className={`p-4 border-b flex items-center justify-between gap-2 ${
+              isNight ? 'border-[#253247] bg-[#101622]' : 'border-[#C8BFA8] bg-[#EAE3D2]'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-500 font-black text-[11px] shrink-0">
+                ✓ احرازشده
+              </span>
+              <span className="font-black text-sm truncate">انتخاب آواتار پروفایل</span>
+            </div>
+            <Sparkles className="w-4 h-4 text-[#D4AB58] shrink-0" />
+          </div>
+
+          <div className="p-5 overflow-y-auto space-y-4 text-center">
+            {/* Read-only Bot Profile Summary Card */}
+            <div
+              className={`rounded-2xl p-3.5 border text-right space-y-2 ${
+                isNight
+                  ? 'bg-emerald-500/10 border-emerald-500/30'
+                  : 'bg-emerald-500/10 border-emerald-700/25'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-500 shrink-0">
+                  <Check className="w-5 h-5 stroke-[2.8]" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-black leading-snug break-words">
+                    خوش آمدی {displayName} · اطلاعاتت از ربات بارگذاری شد
+                  </p>
+                  <p className="text-[11px] opacity-75 mt-0.5">
+                    نیازی به ثبت‌نام مجدد نیست؛ فقط آواتار خودت را انتخاب کن.
+                  </p>
+                </div>
+              </div>
+
+              {(displayStudentId || displayCohort) && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-bold">
+                  {displayStudentId && (
+                    <span
+                      className={`px-2.5 py-1 rounded-lg border ${
+                        isNight
+                          ? 'bg-[#101622] border-[#253247] text-[#F6F1E7]'
+                          : 'bg-[#FFFFFF] border-[#C8BFA8] text-[#14201B]'
+                      }`}
+                    >
+                      کد دانشجویی: <span dir="ltr" className="font-mono font-black">{displayStudentId}</span>
+                    </span>
+                  )}
+                  {displayCohort && (
+                    <span
+                      className={`px-2.5 py-1 rounded-lg border ${
+                        isNight
+                          ? 'bg-[#101622] border-[#253247] text-[#D4AB58]'
+                          : 'bg-[#FFFFFF] border-[#C8BFA8] text-[#8F6B24]'
+                      }`}
+                    >
+                      ورودی {displayCohort}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <h3 className="font-black text-sm">آواتار پیکسلی خودت رو انتخاب کن</h3>
+              <p className="text-[11px] opacity-75 mt-0.5">
+                شخصیت انتخابی در پروفایل، جدول امتیازها و بلیط‌ها نمایش داده می‌شود.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-64 overflow-y-auto pr-1">
+              {availableAvatars.map((av, idx) => {
+                const isSelected = selectedAvatar === av.imageUrl;
+                const charLabel = getCleanCharacterLabel(av.title, idx);
+                return (
+                  <button
+                    key={av.id}
+                    type="button"
+                    onClick={() => handleSelectAvatar(av.imageUrl)}
+                    className={`p-3 rounded-2xl border-2 transition-all flex flex-col items-center gap-2 relative cursor-pointer ${
+                      isSelected
+                        ? 'border-[#D4AB58] bg-[#D4AB58]/15 shadow-[0_0_15px_rgba(212,171,88,0.25)]'
+                        : isNight
+                        ? 'border-white/10 bg-white/5 hover:border-white/25'
+                        : 'border-[#C8BFA8] bg-[#FFFFFF] hover:border-[#354B40]'
+                    }`}
+                  >
+                    {isSelected && (
+                      <div className="absolute top-2 right-2 w-5 h-5 rounded-full bg-[#D4AB58] text-[#101622] flex items-center justify-center text-xs">
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </div>
+                    )}
+                    <div className="w-16 h-16 rounded-full overflow-hidden flex items-center justify-center border border-current/10 bg-black/15">
+                      <PixelImage
+                        filename={av.imageUrl}
+                        alt={charLabel}
+                        className="w-14 h-14 object-contain"
+                      />
+                    </div>
+                    <span className="text-xs font-black truncate max-w-full">{charLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-1">
+              <PushButton
+                variant="gold"
+                size="lg"
+                fullWidth
+                disabled={isSavingAvatarOnly}
+                onClick={handleConfirmAvatarOnly}
+                icon={<Check className="w-4 h-4" />}
+              >
+                {isSavingAvatarOnly ? 'در حال ذخیره آواتار...' : 'تایید و ورود به سامانه'}
+              </PushButton>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const handleNameNext = () => {
     const cleanFirst = sanitizeInput(firstName);

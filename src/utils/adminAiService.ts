@@ -25,21 +25,10 @@ export interface ParsedProfessorSchedule {
 export const ADMIN_LOOTI_SYSTEM_INSTRUCTION =
   'تو دستیار هوشمند و مشتی پنل ادمین انجمن علمی مهندسی صنایع هستی. با تکیه‌کلام‌های محترمانه و صمیمی مثل «سلام ستون!»، «روی چشمم» و «حله رفیق» به فارسی پاسخ کوتاه و کاربردی بده.';
 
-export function getSafeApiKey(): string {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage.getItem('ie_gemini_api_key_v1') || '';
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return '';
-}
-
 /**
  * Ask Admin Looti AI strictly via Cloudflare Worker AI Engine:
  * POST `${BOT_WORKER_BASE_URL}/api/miniapp/ai-chat`
- * Body: `{ prompt: userMessage, systemInstruction: systemRole, apiKey: localStorage.getItem('ie_gemini_api_key_v1') || '' }`
+ * Body: `{ prompt: userMessage, systemInstruction: systemRole, model: selectedModel }`
  * Displays the exact `data.reply` returned from the bot server.
  */
 export async function askAdminLootiAi(
@@ -59,6 +48,7 @@ export async function askAdminLootiAi(
 
   const botAiRes = await askMiniAppAiOnBot({
     prompt: check.sanitized,
+    model: modelId,
     modelId,
     systemInstruction: systemRoleText,
     context: {
@@ -70,7 +60,7 @@ export async function askAdminLootiAi(
   return {
     reply:
       botAiRes.reply ||
-      '⚠️ پاسخی از سرور کلودفلر ربات دریافت نشد. لطفاً اتصال اینترنت یا کلید Gemini API ثبت‌شده در سرور را بررسی نمایید.',
+      '⚠️ پاسخی از سرور کلودفلر ربات دریافت نشد. لطفاً اتصال به سرور کلودفلر را بررسی نمایید.',
     modelUsed: (botAiRes.modelUsed as LootiModelId) || modelId,
     source: 'cloudflare-worker',
   };
@@ -96,6 +86,7 @@ export async function testLiveAiConnectionOnBot(
 
   const botRes = await askMiniAppAiOnBot({
     prompt: testPrompt,
+    model: modelId,
     modelId,
     systemInstruction: systemRoleText,
   });
@@ -113,7 +104,7 @@ export async function testLiveAiConnectionOnBot(
     ok: false,
     reply:
       botRes.reply ||
-      '⚠️ پاسخ مستقیمی از سرور هوش مصنوعی کلودفلر دریافت نشد. لطفاً کلید API را در سرور بررسی و ذخیره نمایید.',
+      '⚠️ پاسخ مستقیمی از سرور هوش مصنوعی کلودفلر دریافت نشد.',
     modelUsed: modelId,
     latencyMs,
   };
@@ -316,10 +307,15 @@ export function parseMultiProfessorSchedules(rawText: string): Professor[] {
     results.push({
       id: `prof-ai-${Date.now()}-${idx}`,
       name: rawName,
+      semester: 'نیمسال اول ۱۴۰۵',
+      vroomUrl: '',
+      officeRoom: office,
+      officeHours,
+      classes: courses.map((c) => (c.room ? `${c.name} (${c.room})` : c.name)),
+      schedule: {},
       title: academicTitle,
       avatar: isFemale ? '02_avatar_girl.png' : '01_avatar_boy.png',
       office,
-      officeHours,
       isCurrentlyInOffice: true,
       email,
       courses,
@@ -352,22 +348,35 @@ export async function parseMultiProfessorSchedulesWithAi(rawText: string): Promi
         .trim();
       const parsedJson = JSON.parse(cleanedJson);
       if (Array.isArray(parsedJson) && parsedJson.length > 0) {
-        return parsedJson.map((item: any, idx: number) => ({
-          id: `prof-gemini-${Date.now()}-${idx}`,
-          name: String(item.name || localParsed[idx]?.name || 'دکتر استاد صنایع'),
-          title: String(item.title || 'عضو هیئت علمی دانشکده مهندسی صنایع'),
-          avatar: /(?:سارا|مریم|پرنیا|نگین|زهرا|فاطمه|خانم)/.test(String(item.name))
-            ? '02_avatar_girl.png'
-            : '01_avatar_boy.png',
-          office: String(item.office || 'اتاق ۳۰۵ دانشکده صنایع'),
-          officeHours: String(item.officeHours || 'یکشنبه و سه‌شنبه ۱۰ الی ۱۲'),
-          isCurrentlyInOffice: true,
-          email: String(item.email || `prof${idx + 1}@aut.ac.ir`),
-          courses:
+        return parsedJson.map((item: any, idx: number) => {
+          const parsedCourses =
             Array.isArray(item.courses) && item.courses.length > 0
               ? item.courses
-              : localParsed[idx]?.courses || [],
-        }));
+              : localParsed[idx]?.courses || [];
+          const resolvedOffice = String(item.office || 'گروه مهندسی صنایع');
+          return {
+            id: `prof-gemini-${Date.now()}-${idx}`,
+            name: String(item.name || localParsed[idx]?.name || 'دکتر استاد صنایع'),
+            semester: String(item.semester || 'نیمسال اول ۱۴۰۵'),
+            vroomUrl: String(item.vroomUrl || ''),
+            officeRoom: resolvedOffice,
+            officeHours: String(item.officeHours || 'یکشنبه و سه‌شنبه ۱۰ الی ۱۲'),
+            classes: Array.isArray(item.classes)
+              ? item.classes
+              : parsedCourses.map((c: { name: string; room?: string }) =>
+                  c.room ? `${c.name} (${c.room})` : c.name
+                ),
+            schedule: item.schedule && typeof item.schedule === 'object' ? item.schedule : {},
+            title: String(item.title || 'عضو هیئت علمی دانشکده مهندسی صنایع'),
+            avatar: /(?:سارا|مریم|پرنیا|نگین|زهرا|فاطمه|خانم)/.test(String(item.name))
+              ? '02_avatar_girl.png'
+              : '01_avatar_boy.png',
+            office: resolvedOffice,
+            isCurrentlyInOffice: true,
+            email: String(item.email || `prof${idx + 1}@aut.ac.ir`),
+            courses: parsedCourses,
+          };
+        });
       }
     }
   } catch {
@@ -386,11 +395,11 @@ export function parseRawProfessorScheduleDeterministic(rawText: string): ParsedP
     const first = multi[0];
     return {
       name: first.name,
-      title: first.title,
-      office: first.office,
+      title: first.title || 'عضو هیئت علمی دانشکده مهندسی صنایع',
+      office: first.officeRoom || first.office || 'گروه مهندسی صنایع',
       officeHours: first.officeHours,
-      email: first.email,
-      courses: first.courses,
+      email: first.email || 'faculty.ie@aut.ac.ir',
+      courses: first.courses || [],
     };
   }
   return {

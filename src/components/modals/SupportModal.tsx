@@ -571,8 +571,8 @@ export const SupportModal: React.FC<SupportModalProps> = ({
               </div>
             ) : (
               <div className="flex-1 flex flex-col overflow-hidden">
-                <div className="p-3 border-b border-current/10 flex items-center justify-between gap-2 overflow-x-auto">
-                  <div className="flex items-center gap-1.5">
+                <div className="p-3 border-b border-current/10 flex items-center justify-between gap-2">
+                  <div className="flex-1 min-w-0 overflow-x-auto flex items-center gap-1.5">
                     {tickets.map((t) => (
                       <button
                         key={t.id}
@@ -580,7 +580,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                           playTick();
                           setSelectedTicketId(t.id);
                         }}
-                        className={`px-3 py-1 rounded-xl text-[11px] font-mono font-bold transition-all whitespace-nowrap border cursor-pointer ${
+                        className={`px-3 py-1 rounded-xl text-[11px] font-mono font-bold transition-all whitespace-nowrap shrink-0 border cursor-pointer ${
                           t.id === selectedTicketId
                             ? 'bg-[#354B40] text-[#F6F1E7] border-[#7FB69E]'
                             : isNight
@@ -603,7 +603,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                       playTick();
                       setShowNewTicketModal(true);
                     }}
-                    className="px-2.5 py-1 rounded-xl bg-[#D4AB58] hover:bg-[#DDB669] text-[#101622] font-black text-[11px] whitespace-nowrap flex-shrink-0 cursor-pointer"
+                    className="px-2.5 py-1 rounded-xl bg-[#D4AB58] hover:bg-[#DDB669] text-[#101622] font-black text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     + گفتگوی جدید
                   </button>

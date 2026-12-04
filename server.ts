@@ -7,22 +7,45 @@
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
 import dotenv from 'dotenv';
 
 dotenv.config();
 
 const PORT = 3000;
 
-function createServerGeminiClient(apiKey: string): GoogleGenAI {
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+async function callGeminiRest(
+  apiKey: string,
+  model: string,
+  body: Record<string, unknown>
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+          'User-Agent': 'aistudio-build',
+        },
+        body: JSON.stringify(body),
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text = data.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text || '')
+      .join('')
+      .trim();
+    return text || null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 const LOOTI_SYSTEM_INSTRUCTION = `تو «دستیار مشتی و باحال انجمن علمی مهندسی صنایع» هستی؛ یک دانشجوی ارشد باتجربه، بامعرفت، لوطی‌منش، محترمانه و پرانرژی مهندسی صنایع که هوای بچه‌های ورودی‌های مختلف (۱۴۰۰ تا ۱۴۰۵) رو داره.
@@ -105,31 +128,39 @@ async function startServer() {
         });
       }
 
-      // Map UI model switcher selection to supported @google/genai model
+      // Map UI model switcher selection to Gemini REST model
       const sdkModel =
         modelId === 'gemini-3.5-flash-lite'
           ? 'gemini-3.1-flash-lite'
           : 'gemini-3.8-flash';
 
-      const ai = createServerGeminiClient(apiKey);
-
-      const response = await ai.models.generateContent({
-        model: sdkModel,
-        contents: `نام دانشجو: ${userName} | امتیاز فعلی: ${userScore}\nسوال/دستور: ${cleanPrompt}`,
-        config: {
-          systemInstruction: systemInstruction || LOOTI_SYSTEM_INSTRUCTION,
+      const generatedText = await callGeminiRest(apiKey, sdkModel, {
+        systemInstruction: {
+          parts: [{ text: systemInstruction || LOOTI_SYSTEM_INSTRUCTION }],
+        },
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `نام دانشجو: ${userName} | امتیاز فعلی: ${userScore}\nسوال/دستور: ${cleanPrompt}`,
+              },
+            ],
+          },
+        ],
+        generationConfig: {
           temperature: 0.7,
         },
       });
 
       const replyText =
-        response.text || buildLocalLootiFallback(cleanPrompt, userName, userScore);
+        generatedText || buildLocalLootiFallback(cleanPrompt, userName, userScore);
 
       return res.json({
         ok: true,
         reply: replyText,
         modelUsed: modelId || sdkModel,
-        source: 'gemini-api',
+        source: generatedText ? 'gemini-api' : 'fallback',
       });
     } catch {
       const { prompt = '', message = '', modelId = 'gemini-3.8-flash', userName = 'مهندس', userScore = 280 } =
@@ -157,30 +188,37 @@ async function startServer() {
         return res.json({ ok: false, professors: [] });
       }
 
-      const ai = createServerGeminiClient(apiKey);
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
-        contents: `متن زیر شامل برنامه حضور و کلاس‌های یک یا چند استاد مهندسی صنایع است. آن را به آرایه‌ای از اشیاء استاد تبدیل کن:\n\n${cleanText}`,
-        config: {
+      const generatedText = await callGeminiRest(apiKey, 'gemini-3.8-flash', {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `متن زیر شامل برنامه حضور و کلاس‌های یک یا چند استاد مهندسی صنایع است. آن را به آرایه‌ای از اشیاء استاد تبدیل کن:\n\n${cleanText}`,
+              },
+            ],
+          },
+        ],
+        generationConfig: {
           responseMimeType: 'application/json',
           responseSchema: {
-            type: Type.ARRAY,
+            type: 'ARRAY',
             items: {
-              type: Type.OBJECT,
+              type: 'OBJECT',
               properties: {
-                name: { type: Type.STRING },
-                title: { type: Type.STRING },
-                office: { type: Type.STRING },
-                officeHours: { type: Type.STRING },
-                email: { type: Type.STRING },
+                name: { type: 'STRING' },
+                title: { type: 'STRING' },
+                office: { type: 'STRING' },
+                officeHours: { type: 'STRING' },
+                email: { type: 'STRING' },
                 courses: {
-                  type: Type.ARRAY,
+                  type: 'ARRAY',
                   items: {
-                    type: Type.OBJECT,
+                    type: 'OBJECT',
                     properties: {
-                      name: { type: Type.STRING },
-                      dayAndTime: { type: Type.STRING },
-                      room: { type: Type.STRING },
+                      name: { type: 'STRING' },
+                      dayAndTime: { type: 'STRING' },
+                      room: { type: 'STRING' },
                     },
                     required: ['name', 'dayAndTime', 'room'],
                   },
@@ -192,8 +230,8 @@ async function startServer() {
         },
       });
 
-      if (response.text) {
-        const parsedJson = JSON.parse(response.text);
+      if (generatedText) {
+        const parsedJson = JSON.parse(generatedText);
         if (Array.isArray(parsedJson) && parsedJson.length > 0) {
           const professors = parsedJson.map((item: any, idx: number) => ({
             id: `prof-gemini-${Date.now()}-${idx}`,

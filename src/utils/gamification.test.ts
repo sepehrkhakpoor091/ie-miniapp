@@ -35,6 +35,10 @@ import {
   calculateFinalPayable,
   isEventCapacityFull,
   decrementEventCapacityOnRegistration,
+  findPendingWorkshopReceipt,
+  hasActiveWorkshopTicket,
+  markLocalWorkshopReceiptPending,
+  clearLocalWorkshopReceiptPending,
 } from './events';
 import { ensureContinuousPinnedAnnouncements } from './channelSync';
 import {
@@ -42,7 +46,7 @@ import {
   normalizeSupportTicket,
   normalizeSupportTicketsList,
 } from './apiBridge';
-import { AdminStudentDossier, TicketRecord, UserProfile } from '../types';
+import { AdminReceiptItem, AdminStudentDossier, TicketRecord, UserProfile } from '../types';
 
 const MOCK_USER: UserProfile = {
   id: 'usr-4019998877',
@@ -589,6 +593,83 @@ test('getBadgeHolderStats computes real badge holder count and percentage with 1
   assert.equal(crownStats.holderCount, 1);
   assert.equal(crownStats.percentage, 50);
 });
+
+test('findPendingWorkshopReceipt detects pending receipts by eventId or title and prevents duplicate receipt upload', () => {
+  const workshop = normalizeEvent({
+    id: 'ev-python-data',
+    title: 'کارگاه برنامه‌نویسی پایتون و تحلیل داده',
+    basePrice: 150000,
+  });
+
+  // 1. Server returns pending receipt with only title ("فیش ثبت‌نام کارگاه برنامه‌نویسی پایتون و تحلیل داده") and telegramUserId
+  const serverReturnedReceipts: AdminReceiptItem[] = [
+    {
+      id: 'rcp-srv-1',
+      studentName: MOCK_USER.fullName,
+      studentId: MOCK_USER.studentId,
+      cohortYear: '1401',
+      type: 'payment_receipt',
+      title: `فیش ثبت‌نام ${workshop.title}`,
+      amountTomans: 150000,
+      submittedAt: 'لحظاتی پیش',
+      trackingCode: 'IE-RCP-401999',
+      status: 'pending',
+    },
+  ];
+
+  const foundPending = findPendingWorkshopReceipt(
+    workshop,
+    MOCK_USER,
+    serverReturnedReceipts,
+    []
+  );
+  assert.ok(foundPending);
+  assert.equal(foundPending?.trackingCode, 'IE-RCP-401999');
+
+  // 2. Once a ticket is issued for this workshop, hasActiveWorkshopTicket is true and findPendingWorkshopReceipt returns null
+  const issuedTickets: TicketRecord[] = [
+    {
+      id: 'tkt-1',
+      eventId: 'ev-python-data',
+      eventTitle: workshop.title,
+      eventDate: '۱۴۰۴/۰۹/۱۰',
+      eventTime: '۱۶:۰۰',
+      location: 'آمفی‌تئاتر',
+      studentName: MOCK_USER.fullName,
+      studentId: MOCK_USER.studentId,
+      trackingCode: 'IE-RCP-401999',
+      qrPayload: 'IE-TICKET:ev-python-data:4019998877:IE-RCP-401999:150000:SIG',
+      paidAmount: 150000,
+      discountPointsUsed: 0,
+      issuedAt: 'امروز',
+      sentToTelegram: true,
+      checkedIn: false,
+    },
+  ];
+
+  assert.equal(hasActiveWorkshopTicket(workshop, MOCK_USER, issuedTickets), true);
+  assert.equal(
+    findPendingWorkshopReceipt(workshop, MOCK_USER, serverReturnedReceipts, issuedTickets),
+    undefined
+  );
+
+  // 3. Rejected receipt allows student to submit a new receipt (returns undefined)
+  const rejectedReceipts: AdminReceiptItem[] = [
+    {
+      ...serverReturnedReceipts[0],
+      status: 'rejected',
+    },
+  ];
+  assert.equal(
+    findPendingWorkshopReceipt(workshop, MOCK_USER, rejectedReceipts, []),
+    undefined
+  );
+
+  // Ensure local helpers do not throw in Node environment
+  markLocalWorkshopReceiptPending(serverReturnedReceipts[0], workshop, MOCK_USER);
+  clearLocalWorkshopReceiptPending(workshop, MOCK_USER);
+});
+
 
 
 

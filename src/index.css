@@ -5,6 +5,11 @@
     --font-sans: 'Vazirmatn', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
 
+  html, body {
+    overflow-x: hidden;
+    max-width: 100%;
+  }
+
   body {
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
@@ -100,3 +105,23 @@
   will-change: transform;
 }
 
+@keyframes roadmapArrowFlow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.roadmap-arrow-animated {
+  stroke-dasharray: 8 4;
+  animation: roadmapArrowFlow 1.15s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .roadmap-arrow-animated {
+    animation: none;
+    stroke-dasharray: none;
+  }
+}

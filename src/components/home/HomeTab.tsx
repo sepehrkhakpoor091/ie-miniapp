@@ -8,11 +8,13 @@
 
 import React, { useEffect, useState } from 'react';
 import {
+  AdminReceiptItem,
   AdminStudentDossier,
   ChannelAnnouncement,
   EventItem,
   TabType,
   ThemeMode,
+  TicketRecord,
   UserProfile,
 } from '../../types';
 import { PixelImage } from '../PixelImage';
@@ -26,7 +28,12 @@ import {
   normalizeTelegramChannelHandle,
 } from '../../utils/channelSync';
 import { calculateLevelFromScore } from '../../utils/gamification';
-import { isEventCapacityFull, normalizeEvent } from '../../utils/events';
+import {
+  findPendingWorkshopReceipt,
+  hasActiveWorkshopTicket,
+  isEventCapacityFull,
+  normalizeEvent,
+} from '../../utils/events';
 
 interface HomeTabProps {
   user: UserProfile;
@@ -35,6 +42,8 @@ interface HomeTabProps {
   announcements?: ChannelAnnouncement[];
   channelUrl?: string;
   featuredEvent?: EventItem;
+  userTickets?: TicketRecord[];
+  receipts?: AdminReceiptItem[];
   realStudents?: AdminStudentDossier[];
   serverReferralStats?: { referredCount: number; pointsEarned: number };
   onToggleTheme: () => void;
@@ -46,7 +55,6 @@ interface HomeTabProps {
   onOpenRemindersModal: () => void;
   onOpenSupportModal: () => void;
   onOpenCurriculumModal: () => void;
-  onOpenAiModal?: () => void;
   onOpenEventDetails: (eventId: string) => void;
   onStealthTap?: () => void;
 }
@@ -75,6 +83,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   announcements: propAnnouncements,
   channelUrl = DEFAULT_CHANNEL_URL,
   featuredEvent,
+  userTickets = [],
+  receipts = [],
   realStudents = [],
   serverReferralStats,
   onToggleTheme,
@@ -85,7 +95,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   onOpenRemindersModal,
   onOpenSupportModal,
   onOpenCurriculumModal,
-  onOpenAiModal,
   onOpenEventDetails,
   onStealthTap,
 }) => {
@@ -125,6 +134,21 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   const activeFeaturedTitle = normalizedFeatured?.title || 'کارگاه مدیریت پروژه';
   const activeFeaturedDate = normalizedFeatured?.date || '۲۵ آبان ۱۴۰۴';
   const isFeaturedFull = isEventCapacityFull(normalizedFeatured);
+  const isFeaturedAlreadyTicketed = hasActiveWorkshopTicket(
+    normalizedFeatured || { id: activeFeaturedId, title: activeFeaturedTitle },
+    user,
+    userTickets
+  );
+  const isFeaturedPendingReceipt =
+    !isFeaturedAlreadyTicketed &&
+    Boolean(
+      findPendingWorkshopReceipt(
+        normalizedFeatured || { id: activeFeaturedId, title: activeFeaturedTitle },
+        user,
+        receipts,
+        userTickets
+      )
+    );
 
   return (
     <div className="flex flex-col pb-24 lg:pb-10 select-none w-full">
@@ -546,43 +570,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             </TactileCard>
           </div>
 
-          {/* 3A. Student AI Co-Pilot Card (Fix 3-1: دستیار هوشمند انجمن (هوش مصنوعی)) */}
-          {onOpenAiModal && (
-            <TactileCard
-              themeMode={themeMode}
-              interactive
-              onClick={() => {
-                playCoin();
-                onOpenAiModal();
-              }}
-              className="p-3.5 border-2 border-[#D4AB58]/70 flex items-center justify-between gap-3 bg-gradient-to-r from-[#1A2636]/90 to-[#162230]/90 text-[#F6F1E7]"
-            >
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <div className="w-11 h-11 rounded-2xl bg-[#D4AB58]/20 border border-[#D4AB58]/60 flex items-center justify-center shrink-0 p-1 shadow">
-                  <PixelImage
-                    filename="04_char_welcome.png"
-                    alt="دستیار هوشمند انجمن"
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-                <div className="min-w-0 flex-1 space-y-0.5 text-right">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-xs lg:text-sm font-black text-[#F6F1E7]">
-                      🤖 دستیار هوشمند انجمن (هوش مصنوعی)
-                    </span>
-                    <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                      آنلاین
-                    </span>
-                  </div>
-                  <p className="text-[11px] font-bold text-[#A3C1AD] truncate">
-                    پاسخگوی هوشمند سوالات کارگاه‌ها، چارت درسی، اساتید و امتیازها
-                  </p>
-                </div>
-              </div>
-              <span className="text-xs font-black text-[#D4AB58] shrink-0">گفتگو ←</span>
-            </TactileCard>
-          )}
-
           {/* 3B. Interactive FUM 142-Unit Curriculum & Prerequisite Flowchart Card */}
           <TactileCard
             themeMode={themeMode}
@@ -658,15 +645,23 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 
               {/* Text Container placed on the LEFT 58% of the card */}
               <div className="absolute inset-y-0 left-0 w-[58%] p-3.5 lg:p-5 flex flex-col justify-between text-right text-[#F6F1E7]">
-                <div className="flex justify-start items-center gap-1.5">
+                <div className="flex justify-start items-center gap-1.5 flex-wrap">
                   <span className="px-2.5 py-0.5 rounded-full bg-[#E77F6E] text-[#101622] text-[10px] font-black shadow-sm">
                     رویداد ویژه
                   </span>
-                  {isFeaturedFull && (
+                  {isFeaturedPendingReceipt ? (
+                    <span className="px-2.5 py-0.5 rounded-full bg-amber-500 text-[#101622] text-[10px] font-black shadow-sm">
+                      ⏳ در حال بررسی فیش واریزی
+                    </span>
+                  ) : isFeaturedAlreadyTicketed ? (
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500 text-[#101622] text-[10px] font-black shadow-sm">
+                      ✅ ثبت‌نام شده
+                    </span>
+                  ) : isFeaturedFull ? (
                     <span className="px-2.5 py-0.5 rounded-full bg-rose-800 text-rose-100 text-[10px] font-black shadow-sm">
                       🔒 تکمیل ظرفیت
                     </span>
-                  )}
+                  ) : null}
                 </div>
 
                 <div className="space-y-1">
@@ -676,7 +671,15 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   <p className="text-xs font-bold text-[#F6F1E7]/95 drop-shadow">
                     {activeFeaturedDate}
                   </p>
-                  {isFeaturedFull ? (
+                  {isFeaturedPendingReceipt ? (
+                    <p className="text-[11px] font-extrabold text-amber-300 drop-shadow">
+                      ⏳ در حال بررسی فیش واریزی
+                    </p>
+                  ) : isFeaturedAlreadyTicketed ? (
+                    <p className="text-[11px] font-extrabold text-emerald-300 drop-shadow">
+                      ✅ بلیط شما صادر شده است ←
+                    </p>
+                  ) : isFeaturedFull ? (
                     <p className="text-[11px] font-extrabold text-rose-300 drop-shadow">
                       🔒 تکمیل ظرفیت
                     </p>

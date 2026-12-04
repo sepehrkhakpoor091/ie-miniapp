@@ -25,6 +25,7 @@ import {
   BotConfigSettings,
   CertificateInfo,
   ChannelAnnouncement,
+  CloudflareWorkerTelemetry,
   DEFAULT_ABOUT_CONFIG,
   DiscountRuleConfig,
   EventItem,
@@ -50,6 +51,7 @@ import {
 } from '../../types';
 import {
   EVENTS_DATA,
+  clearLocalWorkshopReceiptPending,
   decrementEventCapacityOnRegistration,
   generateTicketPayload,
   isEventCapacityFull,
@@ -57,6 +59,9 @@ import {
   normalizeEventsList,
   resolveEventPixelImage,
 } from '../../utils/events';
+import { DEFAULT_PROFESSORS_13 } from '../../data/professorsData';
+import { resolveProfessorsOrDefault } from '../../utils/professors';
+import { AdminProfessorsManager } from './AdminProfessorsManager';
 import {
   DEFAULT_CHANNEL_URL,
   DEFAULT_ISEFUM_ANNOUNCEMENTS,
@@ -93,11 +98,14 @@ import {
   verifyTicketSignature,
 } from '../../utils/security';
 import {
+  BOT_WORKER_BASE_URL,
   closeAdminChatOnBot,
+  fetchCloudflareTelemetryFromBot,
   loadStoredBotConfig,
   loadStoredSupportChats,
   normalizeSupportTicketsList,
   resolveReceiptOrKycImageUrl,
+  runAdminCleanupOnBot,
   saveAdminBotConfigToBot,
   saveCustomUiTextsOnBot,
   saveEventsOnBot,
@@ -229,50 +237,7 @@ export const DEFAULT_EVENTS: EventItem[] = EVENTS_DATA;
 // Zero fake/dummy receipts — populated exclusively from real student submissions
 export const DEFAULT_RECEIPTS: AdminReceiptItem[] = [];
 
-export const DEFAULT_PROFESSORS: Professor[] = [
-  {
-    id: 'prof-1',
-    name: 'دکتر محمدرضا رضایی',
-    title: 'استاد تمام - گروه بهینه‌سازی و سیستم‌های تولیدی',
-    avatar: '01_avatar_boy.png',
-    office: 'اتاق ۳۰۵ (طبقه سوم دانشکده صنایع)',
-    officeHours: 'شنبه و دوشنبه: ۱۰:۰۰ الی ۱۲:۰۰',
-    isCurrentlyInOffice: true,
-    email: 'm.rezaei@aut.ac.ir',
-    courses: [
-      { name: 'تحقیق در عملیات ۱', dayAndTime: 'شنبه و دوشنبه ۰۸:۰۰ - ۰۹:۳۰', room: 'کلاس ۲۰۱' },
-      { name: 'برنامه‌ریزی خطی پیشرفته', dayAndTime: 'یکشنبه ۱۰:۰۰ - ۱۲:۰۰', room: 'آمفی‌تئاتر' },
-    ],
-  },
-  {
-    id: 'prof-2',
-    name: 'دکتر سارا شمسایی',
-    title: 'دانشیار - گروه مدیریت پروژه و تحلیل زنجیره تامین',
-    avatar: '02_avatar_girl.png',
-    office: 'اتاق ۲۱۲ (طبقه دوم دانشکده صنایع)',
-    officeHours: 'یکشنبه و سه‌شنبه: ۱۳:۳۰ الی ۱۵:۳۰',
-    isCurrentlyInOffice: true,
-    email: 's.shamsaei@aut.ac.ir',
-    courses: [
-      { name: 'مدیریت و کنترل پروژه', dayAndTime: 'سه‌شنبه و چهارشنبه ۰۸:۰۰ - ۱۰:۰۰', room: 'کلاس ۱۰۴' },
-      { name: 'اقتصاد مهندسی', dayAndTime: 'یکشنبه ۱۰:۰۰ - ۱۲:۰۰', room: 'کلاس ۲۰۵' },
-    ],
-  },
-  {
-    id: 'prof-3',
-    name: 'دکتر بهزاد کاظمی',
-    title: 'استادیار - گروه علم داده و هوش مصنوعی در صنایع',
-    avatar: '01_avatar_boy.png',
-    office: 'اتاق ۴۰۸ (مرکز تحقیقات محاسباتی)',
-    officeHours: 'شنبه و چهارشنبه: ۱۴:۰۰ الی ۱۶:۰۰',
-    isCurrentlyInOffice: false,
-    email: 'b.kazemi@aut.ac.ir',
-    courses: [
-      { name: 'شبیه‌سازی سیستم‌های گسسته-پیشامد', dayAndTime: 'دوشنبه ۱۰:۰۰ - ۱۲:۰۰', room: 'سایت تخصصی' },
-      { name: 'داده‌کاوی در مهندسی صنایع', dayAndTime: 'چهارشنبه ۱۰:۰۰ - ۱۲:۰۰', room: 'کلاس ۳۰۲' },
-    ],
-  },
-];
+export const DEFAULT_PROFESSORS: Professor[] = DEFAULT_PROFESSORS_13;
 
 export const DEFAULT_ADMINS: AdminUser[] = [
   {
@@ -281,7 +246,7 @@ export const DEFAULT_ADMINS: AdminUser[] = [
     telegramId: MASTER_ADMIN_TELEGRAM_ID,
     roleLevel: 5,
     roleLabel: 'سطح ۵ - مدیر ارشد انجمن',
-    personalPassword: 'HASHED::MASTER_SALTLOCK',
+    personalPassword: '',
     permissions: {
       ai: true,
       tickets: true,
@@ -297,50 +262,9 @@ export const DEFAULT_ADMINS: AdminUser[] = [
   },
 ];
 
-export const DEFAULT_TIMERS: ScheduledTimer[] = [
-  {
-    id: 'tmr-1',
-    title: 'یادآوری رزرو سلف و تغذیه دانشجویی',
-    rawSentence: 'هر چهارشنبه ساعت ۱۴ یادآوری رزرو سلف از تاریخ ۱۴۰۴/۰۸/۲۴',
-    frequency: 'هفتگی',
-    dayOfWeek: 'چهارشنبه',
-    startDate: '۱۴۰۴/۰۸/۲۴',
-    time: '۱۴:۰۰',
-    targetAudience: 'همه ورودی‌ها (۱۴۰۰ تا ۱۴۰۵)',
-    messageText: '🍽 یادآوری دوستانه انجمن صنایع: مهلت رزرو سلف هفته آینده تا ساعت ۱۴ امروز است!',
-    enabled: true,
-  },
-  {
-    id: 'tmr-2',
-    title: 'یادآوری ویژه روز کارگاه تحلیل داده با پایتون',
-    rawSentence: 'فقط در تاریخ ۱۴۰۴/۰۸/۲۸ ساعت ۱۰ یادآوری شروع کارگاه پایتون',
-    frequency: 'یکبار',
-    startDate: '۱۴۰۴/۰۸/۲۸',
-    time: '۱۰:۰۰',
-    targetAudience: 'ثبت‌نام‌کنندگان کارگاه پایتون',
-    messageText: '🎯 فقط در تاریخ ۱۴۰۴/۰۸/۲۸: کارگاه تحلیل داده با پایتون امروز ساعت ۱۴ در سایت کامپیوتر برگزار می‌شود.',
-    enabled: true,
-  },
-];
+export const DEFAULT_TIMERS: ScheduledTimer[] = [];
 
-export const DEFAULT_LOGS: AdminAuditLogItem[] = [
-  {
-    id: 'log-1',
-    actor: 'مدیر ارشد انجمن (ID: 629890497)',
-    action: 'ورود موفق به پنل مدیریت با تایید رمز ارشد',
-    target: 'نشست امن #۸۴۹۲',
-    timestamp: '۱۴۰۴/۰۸/۲۳ - ۱۰:۴۰',
-    severity: 'success',
-  },
-  {
-    id: 'log-3',
-    actor: 'سپر ضدتقلب خودکار',
-    action: 'بررسی یکپارچگی هش امتیازات دانشجویان (FNV-1a Checksum)',
-    target: 'پروفایل‌های دانشجویی',
-    timestamp: '۱۴۰۴/۰۸/۲۳ - ۰۸:۳۰',
-    severity: 'info',
-  },
-];
+export const DEFAULT_LOGS: AdminAuditLogItem[] = [];
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   eventsRegistrationEnabled: true,
@@ -487,6 +411,7 @@ interface AdminPanelProps {
   onUpdateFeatureFlags?: (nextFlags: FeatureFlags) => void;
   onUpdateStudents?: (nextStudents: AdminStudentDossier[]) => void;
   onUpdateReceipts?: (nextReceipts: AdminReceiptItem[]) => void;
+  onUpdateDisputeTickets?: (nextDisputes: StudentIdDisputeTicket[]) => void;
   onUpdateTimers?: (nextTimers: ScheduledTimer[]) => void;
   onUpdateBadges?: (nextBadges: BadgeItem[]) => void;
   onUpdateAvatars?: (nextAvatars: AvatarCatalogItem[]) => void;
@@ -549,6 +474,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onUpdateFeatureFlags,
   onUpdateStudents,
   onUpdateReceipts,
+  onUpdateDisputeTickets,
   onUpdateTimers,
   onUpdateBadges,
   onUpdateAvatars,
@@ -566,11 +492,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const isNight = themeMode === 'night';
   const activeAdmin = currentAdmin || DEFAULT_ADMINS[0];
 
-  const [activeModule, setActiveModule] = useState<AdminModuleId>(initialModule || 1);
+  type AdminNavGroupId = 'workspace' | 'education' | 'rewards' | 'system';
+
+  const getDefaultNavGroupForModule = (mod: AdminModuleId): AdminNavGroupId => {
+    if (mod === 2 || mod === 3 || mod === 7) return 'workspace';
+    if (mod === 1 || mod === 4) return 'education';
+    if (mod === 6) return 'rewards';
+    return 'system';
+  };
+
+  const [activeModule, setActiveModule] = useState<AdminModuleId>(initialModule || 2);
+  const [activeNavGroup, setActiveNavGroup] = useState<AdminNavGroupId>(() =>
+    getDefaultNavGroupForModule(initialModule || 2)
+  );
+  const [activeSubNavKey, setActiveSubNavKey] = useState<string>('');
 
   useEffect(() => {
     if (initialModule) {
       setActiveModule(initialModule);
+      setActiveNavGroup(getDefaultNavGroupForModule(initialModule));
     }
   }, [initialModule]);
   const [toastBanner, setToastBanner] = useState<string | null>(null);
@@ -592,7 +532,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     Array.isArray(receipts) && receipts.length > 0 ? receipts : DEFAULT_RECEIPTS
   );
   const [profList, setProfList] = useState<Professor[]>(() =>
-    Array.isArray(professors) && professors.length > 0 ? professors : DEFAULT_PROFESSORS
+    resolveProfessorsOrDefault(professors)
   );
   const [adminList, setAdminList] = useState<AdminUser[]>(() =>
     Array.isArray(admins) && admins.length > 0 ? admins : DEFAULT_ADMINS
@@ -767,8 +707,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const updateAdminsAndPersist = (next: AdminUser[]) => {
-    setAdminList(next);
-    onUpdateAdmins?.(next);
+    const sanitizedForClient = next.map((adm) => ({ ...adm, personalPassword: '' }));
+    setAdminList(sanitizedForClient);
+    onUpdateAdmins?.(sanitizedForClient);
     void saveAdminBotConfigToBot({
       ...loadStoredBotConfig(),
       adminsCatalog: next,
@@ -1153,18 +1094,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     broadcast: false,
   });
 
-  // Module 8: Cloudflare Quota & Auto-Cleanup
-  const [cleanupDays, setCleanupDays] = useState<25 | 30>(30);
-  const [cfStats, setCfStats] = useState({
-    workerRequestsUsed: 14820,
-    workerRequestsMax: 100000,
-    kvReadsUsed: 21450,
-    kvReadsMax: 100000,
-    kvWritesUsed: 312,
-    kvWritesMax: 1000,
-    storageMbUsed: 184,
-    storageMbMax: 1024,
-  });
+  // Module 8: Real Live Cloudflare Worker & KV Telemetry + Cleanup State
+  const [cleanupDays, setCleanupDays] = useState<25 | 30>(25);
+  const [cfTelemetry, setCfTelemetry] = useState<CloudflareWorkerTelemetry | null>(null);
+  const [cfPingMs, setCfPingMs] = useState<number | null>(null);
+  const [cfConnected, setCfConnected] = useState<boolean>(false);
+  const [isLoadingCfTelemetry, setIsLoadingCfTelemetry] = useState<boolean>(false);
+  const [isRunningDeepCleanup, setIsRunningDeepCleanup] = useState<boolean>(false);
+  const [isCleaningResolvedItems, setIsCleaningResolvedItems] = useState<boolean>(false);
+  const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
+  const [disputeList, setDisputeList] = useState<StudentIdDisputeTicket[]>(() =>
+    Array.isArray(disputeTickets) ? disputeTickets : []
+  );
+
+  useEffect(() => {
+    if (Array.isArray(disputeTickets)) {
+      setDisputeList(disputeTickets);
+    }
+  }, [disputeTickets]);
 
   // Module 9 & Security State: Bot Config, Server API Key / Password Updater & 50-User Simulation Lab
   const [botConfigDraft, setBotConfigDraft] = useState<BotConfigSettings>(() => {
@@ -1189,7 +1136,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isSendingBroadcast, setIsSendingBroadcast] = useState(false);
   const [newGeminiApiKeyInput, setNewGeminiApiKeyInput] = useState('');
   const [maskedGeminiKeyStatus, setMaskedGeminiKeyStatus] = useState(
-    'AIza...**** (فعال در سرور کلودفلر)'
+    'در حال بررسی وضعیت سرور...'
   );
   const [newMasterAdminPassInput, setNewMasterAdminPassInput] = useState('');
   const [isUpdatingSecrets, setIsUpdatingSecrets] = useState(false);
@@ -1837,6 +1784,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       if (decision === 'approved' || decision === 'rejected') {
+        if (isReceipt) {
+          clearLocalWorkshopReceiptPending(
+            { id: item.eventId, title: item.eventTitle || item.title },
+            { studentId: item.studentId, telegramUserId: item.telegramUserId }
+          );
+        }
         await submitAdminReviewToBot({ item, decision });
         await onSyncWithBotServer?.();
       }
@@ -2617,10 +2570,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const newProf: Professor = {
       id: `prof-${Date.now()}`,
       name: profNameInput.trim(),
+      semester: 'نیمسال اول ۱۴۰۵',
+      vroomUrl: '',
+      officeRoom: profOfficeInput.trim() || 'گروه مهندسی صنایع',
+      officeHours: profHoursInput.trim() || 'طبق هماهنگی',
+      classes: [profCourseNameInput.trim() || 'مهندسی صنایع'],
+      schedule: {},
       title: profTitleInput.trim(),
       avatar: profAvatarInput || '01_avatar_boy.png',
       office: profOfficeInput.trim(),
-      officeHours: profHoursInput.trim(),
       isCurrentlyInOffice: true,
       email: profEmailInput.trim(),
       courses: [
@@ -3080,13 +3038,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             broadcast: newAdminLevel <= 2 || newAdminLevel === 5,
           };
 
+    const trimmedPass = newAdminPassword.trim();
+    if (!trimmedPass || trimmedPass.length < 6) {
+      playError();
+      triggerToast('⚠️ لطفاً رمز عبور اختصاصی ادمین (حداقل ۶ کاراکتر) را وارد کنید.');
+      return;
+    }
+
     const newAdmin: AdminUser = {
       id: `adm-${Date.now()}`,
       fullName: newAdminName.trim(),
       telegramId: newAdminTelegram.trim() || '@ie_admin',
       roleLevel: newAdminLevel,
       roleLabel: presetRoleLabels[newAdminLevel],
-      personalPassword: newAdminPassword.trim() || 'IE_ADMIN_2026',
+      personalPassword: trimmedPass,
       permissions: resolvedPermissions,
       canVisualEdit: newAdminLevel === 1 ? true : newAdminCanVisualEdit,
       isFrozen: false,
@@ -3096,6 +3061,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const updatedAdmins = [newAdmin, ...(Array.isArray(adminList) ? adminList : [])];
     updateAdminsAndPersist(updatedAdmins);
     setNewAdminName('');
+    setNewAdminPassword('');
     setNewAdminCanVisualEdit(false);
     appendLog(
       'تعریف ادمین جدید با رمز اختصاصی',
@@ -3105,22 +3071,194 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     triggerToast(`🔐 ادمین جدید «${newAdmin.fullName}» با موفقیت ثبت شد.`);
   };
 
-  // Module 8: Manual Cleanup
-  const handleManualCleanup = () => {
+  // Module 8 & Module 2: Real Cloudflare Telemetry & Cleanup Handlers
+  const handleRefreshCloudflareTelemetry = async (silent = false) => {
+    if (!silent) {
+      playTick();
+    }
+    setIsLoadingCfTelemetry(true);
+    try {
+      const res = await fetchCloudflareTelemetryFromBot();
+      setCfPingMs(res.pingMs);
+      if (res.ok && res.telemetry) {
+        setCfTelemetry(res.telemetry);
+        setCfConnected(true);
+        setMaskedGeminiKeyStatus(
+          res.telemetry.aiConfigured
+            ? 'متصل و فعال روی سرور کلودفلر ✅'
+            : 'تنظیم‌نشده روی سرور کلودفلر ⚠️'
+        );
+        if (!silent) {
+          playCoin();
+          triggerToast(
+            `✅ اتصال زنده کلودفلر برقرار است (${res.pingMs}ms) • نسخه ${res.telemetry.workerVersion}`
+          );
+        }
+      } else {
+        setCfConnected(false);
+        setMaskedGeminiKeyStatus('خطا در استعلام وضعیت سرور ⚠️');
+        if (!silent) {
+          playError();
+          triggerToast('⚠️ خطا در دریافت آمار زنده از سرور کلودفلر.');
+        }
+      }
+    } finally {
+      setIsLoadingCfTelemetry(false);
+    }
+  };
+
+  useEffect(() => {
+    void handleRefreshCloudflareTelemetry(true);
+  }, []);
+
+  useEffect(() => {
+    if (activeModule === 8) {
+      void handleRefreshCloudflareTelemetry(true);
+    }
+  }, [activeModule]);
+
+  const handleManualCleanup = async () => {
     playFanfare();
-    setCfStats((prev) => ({
-      ...prev,
-      kvWritesUsed: Math.max(45, Math.floor(prev.kvWritesUsed * 0.4)),
-      storageMbUsed: Math.max(42, Math.floor(prev.storageMbUsed * 0.5)),
-    }));
-    appendLog(
-      `پاکسازی خودکار فایل‌ها و کش‌های قدیمی‌تر از ${cleanupDays} روز`,
-      'آزادسازی فضای Cloudflare KV و R2',
-      'success'
-    );
-    triggerToast(
-      `🧹 پاکسازی فایل‌های بالای ${cleanupDays} روز انجام شد و فضای کلودفلر بهینه‌سازی گردید!`
-    );
+    setIsRunningDeepCleanup(true);
+    try {
+      const res = await runAdminCleanupOnBot({
+        mode: 'deep_cleanup',
+        days: cleanupDays || 25,
+      });
+      if (res.telemetry) {
+        setCfTelemetry(res.telemetry);
+        setCfConnected(true);
+      } else {
+        await handleRefreshCloudflareTelemetry(true);
+      }
+      appendLog(
+        `پاکسازی عمیق حافظه کلودفلر (${cleanupDays || 25} روزه)`,
+        res.message || 'آزادسازی حافظه سرور کلودفلر KV',
+        'success'
+      );
+      triggerToast(
+        res.message ||
+          `🧹 پاکسازی عمیق حافظه کلودفلر (${cleanupDays || 25} روزه) با موفقیت روی سرور اجرا شد!`
+      );
+    } finally {
+      setIsRunningDeepCleanup(false);
+    }
+  };
+
+  const handleSingleDeleteReceiptItem = async (item: AdminReceiptItem) => {
+    playTick();
+    setDeletingItemId(item.id);
+    try {
+      await runAdminCleanupOnBot({
+        mode: 'single',
+        id: item.id,
+        type: item.type,
+        userId: item.userId || item.telegramUserId || item.studentId,
+      });
+      const next = (Array.isArray(receiptList) ? receiptList : []).filter(
+        (r) => r.id !== item.id
+      );
+      setReceiptList(next);
+      onUpdateReceipts?.(next);
+      if (item.type === 'receipt' || item.type === 'payment_receipt') {
+        clearLocalWorkshopReceiptPending(
+          { id: item.eventId, title: item.eventTitle || item.title },
+          { studentId: item.studentId, telegramUserId: item.telegramUserId }
+        );
+      }
+      try {
+        localStorage.setItem('ie_receipts_catalog_v6', JSON.stringify(next));
+      } catch {
+        // Ignore storage error
+      }
+      appendLog(
+        'حذف تکی مدرک از حافظه سرور و کارتابل',
+        `${item.studentName} (${item.trackingCode || item.id})`,
+        'warning'
+      );
+      triggerToast(
+        `🗑 مدرک «${item.studentName}» از حافظه سرور کلودفلر و کارتابل حذف شد.`
+      );
+      void handleRefreshCloudflareTelemetry(true);
+    } finally {
+      setDeletingItemId(null);
+    }
+  };
+
+  const handleSingleDeleteDisputeTicket = async (dt: StudentIdDisputeTicket) => {
+    playTick();
+    setDeletingItemId(dt.id);
+    try {
+      await runAdminCleanupOnBot({
+        mode: 'single',
+        id: dt.id,
+        type: 'dispute',
+        userId: dt.userId || dt.telegramUserId || dt.studentId,
+      });
+      const next = (Array.isArray(disputeList) ? disputeList : []).filter(
+        (item) => item.id !== dt.id
+      );
+      setDisputeList(next);
+      onUpdateDisputeTickets?.(next);
+      try {
+        localStorage.setItem('ie_dispute_tickets_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage error
+      }
+      appendLog(
+        'حذف تیکت اعتراض شماره دانشجویی از حافظه',
+        `${dt.reporterName || dt.fullName} (${dt.studentId})`,
+        'warning'
+      );
+      triggerToast('🗑 تیکت اعتراض از حافظه سرور کلودفلر و مینی‌اپ حذف شد.');
+    } finally {
+      setDeletingItemId(null);
+    }
+  };
+
+  const handleCleanupResolvedReceiptsAndKyc = async () => {
+    playFanfare();
+    setIsCleaningResolvedItems(true);
+    try {
+      const res = await runAdminCleanupOnBot({ mode: 'resolved_all' });
+      const currentList = Array.isArray(receiptList) ? receiptList : [];
+      const removedCount = currentList.filter(
+        (r) => r.status === 'approved' || r.status === 'rejected'
+      ).length;
+      const nextReceipts = currentList.filter((r) => r.status === 'pending');
+      setReceiptList(nextReceipts);
+      onUpdateReceipts?.(nextReceipts);
+      try {
+        localStorage.setItem('ie_receipts_catalog_v6', JSON.stringify(nextReceipts));
+      } catch {
+        // Ignore storage error
+      }
+
+      const currentDisputes = Array.isArray(disputeList) ? disputeList : [];
+      const nextDisputes = currentDisputes.filter((d) => d.status !== 'resolved');
+      if (nextDisputes.length !== currentDisputes.length) {
+        setDisputeList(nextDisputes);
+        onUpdateDisputeTickets?.(nextDisputes);
+        try {
+          localStorage.setItem('ie_dispute_tickets_v1', JSON.stringify(nextDisputes));
+        } catch {
+          // Ignore storage error
+        }
+      }
+
+      appendLog(
+        'پاکسازی یکجای کارت‌های دانشجویی و فیش‌های تعیین‌تکلیف‌شده',
+        `${res.deletedCount ?? removedCount} مورد تعیین‌تکلیف‌شده حذف شد`,
+        'success'
+      );
+      triggerToast(
+        res.message ||
+          `🧹 پاکسازی انجام شد! تمام کارت‌های دانشجویی و فیش‌های تعیین‌تکلیف‌شده از حافظه سرور و مینی‌اپ حذف شدند.`
+      );
+      void handleRefreshCloudflareTelemetry(true);
+    } finally {
+      setIsCleaningResolvedItems(false);
+    }
   };
 
   const handleSaveEditedBadgesToServer = async () => {
@@ -3191,7 +3329,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       triggerToast('⚠️ لطفاً متن پیام همگانی (Broadcast) را وارد کنید.');
       return;
     }
-    playFanfare();
     setIsSendingBroadcast(true);
     try {
       const res = await saveAdminBotConfigToBot({
@@ -3199,6 +3336,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         broadcastMessage: text,
         action: 'broadcast',
       });
+      if (!res.ok) {
+        playError();
+        appendLog(
+          'خطا در ارسال پیام همگانی (Broadcast) به سرور ربات',
+          res.error || text.slice(0, 60),
+          'warning'
+        );
+        triggerToast(
+          res.error
+            ? `❌ خطا در ارسال پیام همگانی: ${res.error}`
+            : '❌ ارسال پیام همگانی به سرور ربات ناموفق بود. لطفاً اتصال اینترنت یا وضعیت سرور را بررسی کرده و دوباره تلاش کنید.'
+        );
+        return;
+      }
+      playFanfare();
       setBotConfigDraft((prev) => ({ ...prev, broadcastMessage: '' }));
       appendLog(
         'ارسال پیام همگانی (Broadcast) به اعضای ربات تلگرام',
@@ -3206,9 +3358,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         'success'
       );
       triggerToast(
-        res.ok
-          ? '📢 پیام همگانی با موفقیت به سرور ربات تلگرام ارسال شد و برای اعضا مخابره می‌گردد!'
-          : '📢 دستور ارسال پیام همگانی به سرور ربات ارسال شد!'
+        typeof res.sentCount === 'number'
+          ? `📢 پیام همگانی با موفقیت برای ${res.sentCount.toLocaleString('fa-IR')} عضو ربات ارسال شد!`
+          : '📢 پیام همگانی با موفقیت به سرور ربات تلگرام ارسال شد و برای اعضا مخابره می‌گردد!'
       );
     } finally {
       setIsSendingBroadcast(false);
@@ -3398,44 +3550,267 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const MODULE_TABS: {
-    id: AdminModuleId;
-    shortLabel: string;
+  const scrollToAdminElement = (elementId: string) => {
+    setTimeout(() => {
+      const el = document.getElementById(elementId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 90);
+  };
+
+  interface AdminSubNavItem {
+    key: string;
+    label: string;
+    moduleId: AdminModuleId;
+    scopeLabel: 'ربات + مینی‌اپ' | 'فقط ربات' | 'فقط مینی‌اپ';
     icon: React.ReactNode;
     permKey?: AdminPermissionKey;
-  }[] = [
-    { id: 1, shortLabel: '۱. اسکنر و سابقه بلیط', icon: <QrCode className="w-3.5 h-3.5" />, permKey: 'tickets' },
-    { id: 2, shortLabel: '۲. فیش‌ها و کارت دانشجو', icon: <CheckCircle2 className="w-3.5 h-3.5" />, permKey: 'finance' },
-    { id: 3, shortLabel: '۳. کاربران و قفل/امتیاز', icon: <Users className="w-3.5 h-3.5" />, permKey: 'users' },
-    { id: 4, shortLabel: '۴. کارگاه‌ها و اساتید', icon: <Calendar className="w-3.5 h-3.5" />, permKey: 'events' },
-    { id: 5, shortLabel: '۵. هوش مصنوعی و تایمر', icon: <Bot className="w-3.5 h-3.5" />, permKey: 'ai' },
-    { id: 6, shortLabel: '۶. مدال، آواتار و تخفیف', icon: <Award className="w-3.5 h-3.5" />, permKey: 'events' },
-    { id: 7, shortLabel: '۷. سطوح ادمین', icon: <Lock className="w-3.5 h-3.5" /> },
-    { id: 8, shortLabel: '۸. کلیدهای سایت و کلودفلر', icon: <Activity className="w-3.5 h-3.5" /> },
-    { id: 9, shortLabel: '۹. 📊 داشبورد جامع و تنظیمات ربات', icon: <Sparkles className="w-3.5 h-3.5" /> },
-    { id: 10, shortLabel: '۱۰. ✏️ ویرایش دستی مینی‌اپ', icon: <Edit3 className="w-3.5 h-3.5" /> },
+    onSelectExtra?: () => void;
+    isSelected: () => boolean;
+  }
+
+  interface AdminNavGroupDef {
+    id: AdminNavGroupId;
+    title: string;
+    emoji: string;
+    subtitle: string;
+    items: AdminSubNavItem[];
+  }
+
+  const ADMIN_NAV_GROUPS: AdminNavGroupDef[] = [
+    {
+      id: 'workspace',
+      emoji: '👥',
+      title: 'کارتابل و اعضا',
+      subtitle: 'فیش، دانشجو و چت',
+      items: [
+        {
+          key: 'ws-receipts',
+          label: 'فیش‌ها و کارت دانشجو (KYC)',
+          moduleId: 2,
+          scopeLabel: 'ربات + مینی‌اپ',
+          icon: <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />,
+          permKey: 'finance',
+          isSelected: () => activeModule === 2,
+        },
+        {
+          key: 'ws-students',
+          label: 'لیست دانشجوها و امتیاز',
+          moduleId: 3,
+          scopeLabel: 'ربات + مینی‌اپ',
+          icon: <Users className="w-3.5 h-3.5 shrink-0" />,
+          permKey: 'users',
+          onSelectExtra: () => setMod3SubView('users'),
+          isSelected: () => activeModule === 3 && mod3SubView === 'users',
+        },
+        {
+          key: 'ws-chats',
+          label: 'چت و تیکت‌های پشتیبانی',
+          moduleId: 3,
+          scopeLabel: 'ربات + مینی‌اپ',
+          icon: <MessageSquare className="w-3.5 h-3.5 shrink-0" />,
+          permKey: 'users',
+          onSelectExtra: () => setMod3SubView('chats'),
+          isSelected: () => activeModule === 3 && mod3SubView === 'chats',
+        },
+        {
+          key: 'ws-roles',
+          label: 'سطوح دسترسی ادمین',
+          moduleId: 7,
+          scopeLabel: 'ربات + مینی‌اپ',
+          icon: <Lock className="w-3.5 h-3.5 shrink-0" />,
+          isSelected: () => activeModule === 7,
+        },
+      ],
+    },
+    {
+      id: 'education',
+      emoji: '🎓',
+      title: 'آموزش و رویداد',
+      subtitle: 'کارگاه، QR و اساتید',
+      items: [
+        {
+          key: 'edu-events',
+          label: 'رویدادها و کارگاه‌ها',
+          moduleId: 4,
+          scopeLabel: 'ربات + مینی‌اپ',
+          icon: <Calendar className="w-3.5 h-3.5 shrink-0" />,
+          permKey: 'events',
+          onSelectExtra: () => setMod4SubTab('events'),
+          isSelected: () => activeModule === 4 && mod4SubTab === 'events',
+        },
+        {
+          key: 'edu-qr',
+          label: 'اسکنر QR و سابقه بلیط',
+          moduleId: 1,
+          scopeLabel: 'ربات + مینی‌اپ',
+          icon: <QrCode className="w-3.5 h-3.5 shrink-0" />,
+          permKey: 'tickets',
+          isSelected: () => activeModule === 1,
+        },
+        {
+          key: 'edu-profs',
+          label: 'برنامه اساتید و Vroom',
+          moduleId: 4,
+          scopeLabel: 'ربات + مینی‌اپ',
+          icon: <Users className="w-3.5 h-3.5 shrink-0" />,
+          permKey: 'events',
+          onSelectExtra: () => setMod4SubTab('professors'),
+          isSelected: () => activeModule === 4 && mod4SubTab === 'professors',
+        },
+        {
+          key: 'edu-about',
+          label: 'درباره انجمن و کانال',
+          moduleId: 4,
+          scopeLabel: 'فقط مینی‌اپ',
+          icon: <FileText className="w-3.5 h-3.5 shrink-0" />,
+          permKey: 'events',
+          onSelectExtra: () => setMod4SubTab('about'),
+          isSelected: () =>
+            activeModule === 4 && (mod4SubTab === 'about' || mod4SubTab === 'channel'),
+        },
+      ],
+    },
+    {
+      id: 'rewards',
+      emoji: '🎁',
+      title: 'جوایز و اطلاع‌رسانی',
+      subtitle: 'صندوقچه، مدال و اعلان',
+      items: [
+        {
+          key: 'rew-lootbox',
+          label: 'صندوقچه‌ها و شانس جوایز',
+          moduleId: 6,
+          scopeLabel: 'ربات + مینی‌اپ',
+          icon: <Sparkles className="w-3.5 h-3.5 shrink-0" />,
+          permKey: 'events',
+          onSelectExtra: () => setMod6SubTab('lootbox'),
+          isSelected: () => activeModule === 6 && mod6SubTab === 'lootbox',
+        },
+        {
+          key: 'rew-medals',
+          label: 'مدال، آواتار و تخفیف',
+          moduleId: 6,
+          scopeLabel: 'فقط مینی‌اپ',
+          icon: <Award className="w-3.5 h-3.5 shrink-0" />,
+          permKey: 'events',
+          onSelectExtra: () => setMod6SubTab('medals'),
+          isSelected: () =>
+            activeModule === 6 &&
+            (mod6SubTab === 'medals' ||
+              mod6SubTab === 'avatars' ||
+              mod6SubTab === 'discounts'),
+        },
+        {
+          key: 'rew-broadcast',
+          label: 'ارسال اعلان همگانی',
+          moduleId: 9,
+          scopeLabel: 'فقط ربات',
+          icon: <Send className="w-3.5 h-3.5 shrink-0" />,
+          onSelectExtra: () => scrollToAdminElement('admin-broadcast-section'),
+          isSelected: () => activeModule === 9 && activeSubNavKey === 'rew-broadcast',
+        },
+        {
+          key: 'rew-timers',
+          label: 'تایمرهای خودکار',
+          moduleId: 5,
+          scopeLabel: 'ربات + مینی‌اپ',
+          icon: <Calendar className="w-3.5 h-3.5 shrink-0" />,
+          permKey: 'ai',
+          isSelected: () => activeModule === 5 && activeSubNavKey === 'rew-timers',
+        },
+      ],
+    },
+    {
+      id: 'system',
+      emoji: '⚙️',
+      title: 'تنظیمات و سیستم',
+      subtitle: 'متن‌ها، AI و کلودفلر',
+      items: [
+        {
+          key: 'sys-visual',
+          label: 'ویرایش زنده متن‌های مینی‌اپ',
+          moduleId: 10,
+          scopeLabel: 'فقط مینی‌اپ',
+          icon: <Edit3 className="w-3.5 h-3.5 shrink-0" />,
+          isSelected: () => activeModule === 10,
+        },
+        {
+          key: 'sys-botcfg',
+          label: 'تنظیمات و متن‌های ربات',
+          moduleId: 9,
+          scopeLabel: 'فقط ربات',
+          icon: <Sparkles className="w-3.5 h-3.5 shrink-0" />,
+          isSelected: () => activeModule === 9 && activeSubNavKey !== 'rew-broadcast',
+        },
+        {
+          key: 'sys-ai',
+          label: 'دستیار هوشمند ادمین (AI)',
+          moduleId: 5,
+          scopeLabel: 'ربات + مینی‌اپ',
+          icon: <Bot className="w-3.5 h-3.5 shrink-0" />,
+          permKey: 'ai',
+          onSelectExtra: () => scrollToAdminElement('admin-ai-chat-section'),
+          isSelected: () => activeModule === 5 && activeSubNavKey !== 'rew-timers',
+        },
+        {
+          key: 'sys-cf',
+          label: 'وضعیت کلودفلر و پاکسازی',
+          moduleId: 8,
+          scopeLabel: 'ربات + مینی‌اپ',
+          icon: <Activity className="w-3.5 h-3.5 shrink-0" />,
+          isSelected: () => activeModule === 8,
+        },
+      ],
+    },
   ];
 
+  const isSubNavItemPermitted = (item: AdminSubNavItem): boolean =>
+    item.moduleId === 10
+      ? canAccessVisualEditor
+      : !item.permKey || hasPermission(item.permKey);
+
+  const handleSelectSubNavItem = (groupId: AdminNavGroupId, item: AdminSubNavItem) => {
+    if (!isSubNavItemPermitted(item)) {
+      playError();
+      triggerToast(
+        item.moduleId === 10
+          ? '⛔ دسترسی به «✏️ ویرایش دستی متن‌های مینی‌اپ» فقط با مجوز مدیر ارشد فعال می‌شود.'
+          : `⛔ دسترسی به «${item.label}» برای نقش شما محدود شده است.`
+      );
+      return;
+    }
+    playSwitch();
+    setActiveNavGroup(groupId);
+    setActiveSubNavKey(item.key);
+    setActiveModule(item.moduleId);
+    item.onSelectExtra?.();
+  };
+
+  const currentNavGroupObj =
+    ADMIN_NAV_GROUPS.find((g) => g.id === activeNavGroup) || ADMIN_NAV_GROUPS[0];
+
   const cardSurfaceClass = isNight
-    ? 'bg-[#151F2E] border-[#2C3E4C] text-[#F6F1E7]'
-    : 'bg-[#FFFFFF] border-[#C8BFA8] text-[#14201B]';
+    ? 'bg-[#151F2E] border-[#2C3E4C] text-[#F6F1E7] overflow-hidden'
+    : 'bg-[#FFFFFF] border-[#C8BFA8] text-[#14201B] overflow-hidden';
 
   const subCardClass = isNight
-    ? 'bg-[#1B2638] border-[#2C3E4C] text-[#F6F1E7]'
-    : 'bg-[#EAE3D2] border-[#C8BFA8] text-[#14201B]';
+    ? 'bg-[#1B2638] border-[#2C3E4C] text-[#F6F1E7] overflow-hidden'
+    : 'bg-[#EAE3D2] border-[#C8BFA8] text-[#14201B] overflow-hidden';
 
   const inputClass = isNight
-    ? 'bg-[#0E1520] border-[#2C3E4C] text-[#F6F1E7] placeholder:text-[#A3C1AD]/70'
-    : 'bg-[#FFFFFF] border-[#C8BFA8] text-[#14201B] placeholder:text-[#3D5249]/75';
+    ? 'bg-[#0E1520] border-[#2C3E4C] text-[#F6F1E7] placeholder:text-[#A3C1AD]/70 min-w-0 max-w-full'
+    : 'bg-[#FFFFFF] border-[#C8BFA8] text-[#14201B] placeholder:text-[#3D5249]/75 min-w-0 max-w-full';
 
   return (
     <div
-      className={`min-h-screen w-full pb-20 select-none text-right font-sans ${
+      className={`min-h-screen w-full max-w-full overflow-x-hidden pb-20 select-none text-right font-sans ${
         isNight ? 'bg-[#0E1520] text-[#F6F1E7]' : 'bg-[#F4EFE4] text-[#14201B]'
       }`}
       dir="rtl"
     >
-      <div className="max-w-6xl mx-auto px-3.5 lg:px-6 pt-3 lg:pt-5 space-y-4">
+      <div className="w-full max-w-6xl mx-auto px-3 sm:px-4 lg:px-6 pt-3 lg:pt-5 space-y-4 overflow-x-hidden">
         {/* ===================================================================
             TOP ADMIN BANNER & EXIT TO STUDENT VIEW BUTTON (Zero-Overlap Flex Layout)
            =================================================================== */}
@@ -3455,8 +3830,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             {/* Row 1: Admin Role Badge & Return to Student View Button */}
-            <div className="relative z-10 flex items-center justify-between gap-2">
-              <span className="px-2.5 py-1 rounded-xl bg-[#101622]/90 border border-[#D4AB58]/50 text-[#D4AB58] text-[10px] lg:text-xs font-black inline-flex items-center gap-1.5 min-w-0">
+            <div className="relative z-10 flex items-center justify-between gap-2 min-w-0">
+              <span className="px-2.5 py-1 rounded-xl bg-[#101622]/90 border border-[#D4AB58]/50 text-[#D4AB58] text-[10px] lg:text-xs font-black inline-flex items-center gap-1.5 min-w-0 max-w-[65%]">
                 <Shield className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
                   {activeAdmin.fullName} (سطح {activeAdmin.roleLevel.toLocaleString('fa-IR')})
@@ -3471,13 +3846,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 }}
                 className="px-3 py-1.5 rounded-xl bg-[#D4AB58] text-[#101622] font-black text-[11px] lg:text-xs border-b-2 border-[#8C6C28] active:translate-y-0.5 flex items-center gap-1.5 cursor-pointer shadow-md shrink-0"
               >
-                <Eye className="w-3.5 h-3.5" />
+                <Eye className="w-3.5 h-3.5 shrink-0" />
                 <span>نمای دانشجو</span>
               </button>
             </div>
 
             {/* Row 2: Admin Avatar, Clean Title & Online Users Pill */}
-            <div className="relative z-10 flex items-center justify-between gap-2.5 text-[#F6F1E7]">
+            <div className="relative z-10 flex flex-wrap items-center justify-between gap-2.5 text-[#F6F1E7] min-w-0">
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <div className="w-11 h-11 rounded-2xl bg-[#192334] border-2 border-[#D4AB58] p-1 flex items-center justify-center shrink-0">
                   <PixelImage
@@ -3486,7 +3861,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className="w-9 h-9 object-contain"
                   />
                 </div>
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <h1 className="text-xs sm:text-sm lg:text-base font-black text-[#D4AB58] truncate">
                     پنل مدیریت انجمن مهندسی صنایع
                   </h1>
@@ -3511,48 +3886,117 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           </div>
 
-          {/* 10-Module Grid Navigation Bar */}
+          {/* 4-Group Categorized Admin Navigation + Clean Sub-Tabs with Scope Badges */}
           <div
-            className={`p-2.5 grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-5 gap-1.5 ${
+            className={`p-2.5 space-y-2.5 ${
               isNight ? 'bg-black/25' : 'bg-[#EAE3D2]'
             }`}
           >
-            {MODULE_TABS.map((tab) => {
-              const isSelected = activeModule === tab.id;
-              const isPermitted =
-                tab.id === 10
-                  ? canAccessVisualEditor
-                  : !tab.permKey || hasPermission(tab.permKey);
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    if (!isPermitted) {
-                      playError();
-                      triggerToast(
-                        tab.id === 10
-                          ? '⛔ دسترسی به «✏️ ویرایش دستی متن‌های مینی‌اپ» فقط با مجوز مدیر ارشد فعال می‌شود.'
-                          : `⛔ دسترسی به «${tab.shortLabel}» برای نقش شما محدود شده است.`
-                      );
-                      return;
-                    }
-                    playSwitch();
-                    setActiveModule(tab.id);
-                  }}
-                  className={`py-2 px-2 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer border-b-2 ${
-                    isSelected
-                      ? 'bg-[#D4AB58] text-[#101622] border-[#8A6A26] shadow-sm'
+            {/* Row 1: 4 Main Category Groups */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {ADMIN_NAV_GROUPS.map((group) => {
+                const isGroupActive = activeNavGroup === group.id;
+                return (
+                  <button
+                    key={group.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveNavGroup(group.id);
+                      const alreadyInsideGroup = group.items.some((it) => it.isSelected());
+                      if (!alreadyInsideGroup) {
+                        const firstPermitted =
+                          group.items.find((it) => isSubNavItemPermitted(it)) || group.items[0];
+                        if (firstPermitted) {
+                          handleSelectSubNavItem(group.id, firstPermitted);
+                          return;
+                        }
+                      }
+                      playTick();
+                    }}
+                    className={`w-full min-w-0 px-2.5 py-2 rounded-xl text-right transition-all cursor-pointer border-b-2 flex items-center gap-2 ${
+                      isGroupActive
+                        ? 'bg-[#D4AB58] text-[#101622] border-[#8A6A26] shadow-sm'
+                        : isNight
+                        ? 'bg-[#1B2638] text-[#F6F1E7] border-[#0E1520] hover:bg-[#223046]'
+                        : 'bg-[#FFFFFF] text-[#14201B] border-[#C8BFA8] hover:bg-[#F5EFE2]'
+                    }`}
+                  >
+                    <span className="text-base leading-none shrink-0">{group.emoji}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] sm:text-xs font-black leading-snug truncate">
+                        {group.title}
+                      </div>
+                      <div
+                        className={`text-[9.5px] font-bold truncate ${
+                          isGroupActive ? 'text-[#101622]/75' : 'opacity-65'
+                        }`}
+                      >
+                        {group.subtitle}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Row 2: Active Group Sub-Tabs with Subtle Scope Badges */}
+            <div
+              className={`p-2 rounded-2xl border flex flex-wrap gap-1.5 ${
+                isNight
+                  ? 'bg-[#101826]/80 border-[#2C3E4C]'
+                  : 'bg-[#F6F1E7] border-[#C8BFA8]'
+              }`}
+            >
+              {currentNavGroupObj.items.map((item) => {
+                const isSelected = item.isSelected();
+                const isPermitted = isSubNavItemPermitted(item);
+                const scopeBadgeClass =
+                  item.scopeLabel === 'ربات + مینی‌اپ'
+                    ? isSelected
+                      ? 'bg-[#101622]/20 text-[#101622]'
                       : isNight
-                      ? 'bg-[#1B2638] text-[#F6F1E7] border-[#0E1520] hover:bg-[#223046]'
-                      : 'bg-[#FFFFFF] text-[#14201B] border-[#C8BFA8] hover:bg-[#F5EFE2]'
-                  } ${!isPermitted ? 'opacity-45' : ''}`}
-                >
-                  {tab.icon}
-                  <span className="truncate">{tab.shortLabel}</span>
-                </button>
-              );
-            })}
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-emerald-700/10 text-emerald-800'
+                    : item.scopeLabel === 'فقط ربات'
+                    ? isSelected
+                      ? 'bg-[#101622]/20 text-[#101622]'
+                      : isNight
+                      ? 'bg-sky-500/15 text-sky-300'
+                      : 'bg-sky-700/10 text-sky-800'
+                    : isSelected
+                    ? 'bg-[#101622]/20 text-[#101622]'
+                    : isNight
+                    ? 'bg-amber-500/15 text-amber-300'
+                    : 'bg-amber-700/10 text-amber-900';
+
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => handleSelectSubNavItem(currentNavGroupObj.id, item)}
+                    className={`flex-1 min-w-[140px] sm:flex-initial max-w-full px-2.5 py-2 rounded-xl text-[11px] font-black flex items-center justify-between gap-2 transition-all cursor-pointer border ${
+                      isSelected
+                        ? 'bg-[#D4AB58] text-[#101622] border-[#8A6A26] shadow-sm'
+                        : isNight
+                        ? 'bg-[#1B2638] text-[#F6F1E7] border-[#2C3E4C] hover:border-[#D4AB58]/50'
+                        : 'bg-[#FFFFFF] text-[#14201B] border-[#C8BFA8] hover:border-[#8F6B24]/60'
+                    } ${!isPermitted ? 'opacity-45' : ''}`}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0 text-right">
+                      {item.icon}
+                      <span className="whitespace-normal leading-snug break-words">
+                        {item.label}
+                      </span>
+                    </span>
+                    <span
+                      className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded-md shrink-0 ${scopeBadgeClass}`}
+                    >
+                      {item.scopeLabel}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -4208,56 +4652,71 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
            =================================================================== */}
         {activeModule === 2 && (
           <div className={`rounded-3xl p-4 lg:p-6 border space-y-4 ${cardSurfaceClass}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-current/10 pb-3">
-              <div>
-                <h2 className="text-sm lg:text-base font-black">
+            <div className="space-y-3 border-b border-current/10 pb-3">
+              <div className="min-w-0">
+                <h2 className="text-sm lg:text-base font-black break-words">
                   💳 ۲. کارتابل فیش‌های واریزی و کارت‌های دانشجویی (با پوشه‌های بایگانی)
                 </h2>
                 <p
-                  className={`text-[11px] font-bold ${
+                  className={`text-[11px] font-bold leading-relaxed break-words mt-0.5 ${
                     isNight ? 'text-[#A3C1AD]' : 'text-[#3D5249]'
                   }`}
                 >
                   هر فیش یا کارت دانشجویی پس از تایید یا رد شدن (در ربات یا مینی‌اپ)، به‌صورت زنده همگام‌سازی و به پوشه مربوطه منتقل می‌شود
                 </p>
               </div>
-              {onSyncWithBotServer && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
-                  disabled={isSyncingBotQueue}
-                  onClick={async () => {
-                    playTick();
-                    setIsSyncingBotQueue(true);
-                    try {
-                      await onSyncWithBotServer();
-                      triggerToast('🔄 کارتابل فیش‌ها و کارت‌های دانشجویی با سرور ربات تلگرام همگام‌سازی شد!');
-                    } finally {
-                      setIsSyncingBotQueue(false);
-                    }
-                  }}
-                  className="px-3 py-2 rounded-xl bg-[#D4AB58] hover:bg-[#e1b864] text-[#101622] text-xs font-black flex items-center gap-1.5 cursor-pointer shrink-0 shadow"
+                  disabled={isCleaningResolvedItems}
+                  onClick={handleCleanupResolvedReceiptsAndKyc}
+                  className="w-full max-w-full px-3 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-600 text-white text-xs font-black flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug break-words cursor-pointer shadow border-b-2 border-rose-900"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingBotQueue ? 'animate-spin' : ''}`} />
-                  <span>{isSyncingBotQueue ? 'در حال دریافت...' : '🔄 دریافت فوری از ربات'}</span>
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {isCleaningResolvedItems
+                      ? '⏳ در حال پاکسازی...'
+                      : '🧹 پاکسازی تعیین‌تکلیف‌شده‌ها'}
+                  </span>
                 </button>
-              )}
+                {onSyncWithBotServer && (
+                  <button
+                    type="button"
+                    disabled={isSyncingBotQueue}
+                    onClick={async () => {
+                      playTick();
+                      setIsSyncingBotQueue(true);
+                      try {
+                        await onSyncWithBotServer();
+                        triggerToast('🔄 کارتابل فیش‌ها و کارت‌های دانشجویی با سرور ربات تلگرام همگام‌سازی شد!');
+                      } finally {
+                        setIsSyncingBotQueue(false);
+                      }
+                    }}
+                    className="w-full max-w-full px-3 py-2.5 rounded-xl bg-[#D4AB58] hover:bg-[#e1b864] text-[#101622] text-xs font-black flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug break-words cursor-pointer shadow"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncingBotQueue ? 'animate-spin' : ''}`} />
+                    <span>{isSyncingBotQueue ? 'در حال دریافت...' : '🔄 دریافت فوری از ربات'}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Category Selector: Payment Receipts vs Student ID Cards (KYC) */}
-            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-black/20">
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-black/20">
               <button
                 type="button"
                 onClick={() => {
                   playSwitch();
                   setQueueFilter('receipt');
                 }}
-                className={`py-2.5 rounded-xl text-xs font-black cursor-pointer transition-all ${
+                className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-bold flex items-center justify-center text-center leading-snug whitespace-normal break-words cursor-pointer transition-all ${
                   queueFilter === 'receipt'
-                    ? 'bg-[#D4AB58] text-[#101622] shadow'
-                    : 'opacity-75 hover:opacity-100'
+                    ? 'bg-[#D4AB58] text-[#101622] font-black shadow'
+                    : 'opacity-80 hover:opacity-100'
                 }`}
               >
-                🧾 فیش‌های واریزی کارگاه‌ها
+                🧾 فیش‌های واریزی
               </button>
               <button
                 type="button"
@@ -4265,32 +4724,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   playSwitch();
                   setQueueFilter('kyc');
                 }}
-                className={`py-2.5 rounded-xl text-xs font-black cursor-pointer transition-all ${
+                className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-bold flex items-center justify-center text-center leading-snug whitespace-normal break-words cursor-pointer transition-all ${
                   queueFilter === 'kyc'
-                    ? 'bg-[#D4AB58] text-[#101622] shadow'
-                    : 'opacity-75 hover:opacity-100'
+                    ? 'bg-[#D4AB58] text-[#101622] font-black shadow'
+                    : 'opacity-80 hover:opacity-100'
                 }`}
               >
-                🪪 کارت‌های دانشجویی (احراز هویت KYC)
+                🪪 کارت‌های دانشجویی (KYC)
               </button>
             </div>
 
             {/* 3-Folder Selector: Pending Queue | Past Approved Folder | Past Rejected Folder */}
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => {
                   playTick();
                   setQueueStatusFolder('pending');
                 }}
-                className={`p-2.5 rounded-2xl border text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                className={`p-2 sm:p-2.5 rounded-2xl border text-[11px] sm:text-xs font-black flex flex-col sm:flex-row items-center justify-center gap-1 whitespace-normal text-center leading-snug cursor-pointer transition-all ${
                   queueStatusFolder === 'pending'
                     ? 'bg-amber-500 text-[#101622] border-amber-600 shadow'
                     : subCardClass
                 }`}
               >
-                <span>⏳ صف انتظار بررسی</span>
-                <span className="px-1.5 py-0.5 rounded-full bg-black/20 text-[10px]">
+                <span>⏳ صف انتظار</span>
+                <span className="px-1.5 py-0.5 rounded-full bg-black/20 text-[10px] shrink-0">
                   {folderCounts.pending.toLocaleString('fa-IR')}
                 </span>
               </button>
@@ -4301,14 +4760,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   playTick();
                   setQueueStatusFolder('approved');
                 }}
-                className={`p-2.5 rounded-2xl border text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                className={`p-2 sm:p-2.5 rounded-2xl border text-[11px] sm:text-xs font-black flex flex-col sm:flex-row items-center justify-center gap-1 whitespace-normal text-center leading-snug cursor-pointer transition-all ${
                   queueStatusFolder === 'approved'
                     ? 'bg-emerald-600 text-white border-emerald-500 shadow'
                     : subCardClass
                 }`}
               >
-                <span>✅ پوشه تاییدشده‌های گذشته</span>
-                <span className="px-1.5 py-0.5 rounded-full bg-black/25 text-[10px]">
+                <span>✅ تاییدشده‌ها</span>
+                <span className="px-1.5 py-0.5 rounded-full bg-black/25 text-[10px] shrink-0">
                   {folderCounts.approved.toLocaleString('fa-IR')}
                 </span>
               </button>
@@ -4319,14 +4778,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   playTick();
                   setQueueStatusFolder('rejected');
                 }}
-                className={`p-2.5 rounded-2xl border text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                className={`p-2 sm:p-2.5 rounded-2xl border text-[11px] sm:text-xs font-black flex flex-col sm:flex-row items-center justify-center gap-1 whitespace-normal text-center leading-snug cursor-pointer transition-all ${
                   queueStatusFolder === 'rejected'
                     ? 'bg-rose-700 text-white border-rose-500 shadow'
                     : subCardClass
                 }`}
               >
-                <span>❌ پوشه ردشده‌های گذشته</span>
-                <span className="px-1.5 py-0.5 rounded-full bg-black/25 text-[10px]">
+                <span>❌ ردشده‌ها</span>
+                <span className="px-1.5 py-0.5 rounded-full bg-black/25 text-[10px] shrink-0">
                   {folderCounts.rejected.toLocaleString('fa-IR')}
                 </span>
               </button>
@@ -4429,32 +4888,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     )}
 
                     {item.status === 'pending' ? (
-                      <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div className="space-y-2 pt-1">
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleQueueDecision(item, 'approved')}
+                            className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs border-b-4 border-emerald-800 active:border-b-0 active:translate-y-1 cursor-pointer flex items-center justify-center gap-1"
+                          >
+                            <Check className="w-4 h-4" />
+                            {queueFilter === 'receipt'
+                              ? '✅ تایید فیش و صدور بلیط'
+                              : '✅ تایید کارت دانشجویی'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQueueDecision(item, 'rejected')}
+                            className="py-2.5 px-3 rounded-xl bg-rose-700 hover:bg-rose-600 text-white font-black text-xs border-b-4 border-rose-900 active:border-b-0 active:translate-y-1 cursor-pointer flex items-center justify-center gap-1"
+                          >
+                            <X className="w-4 h-4" />
+                            ❌ رد کردن و انتقال به ردشده‌ها
+                          </button>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => handleQueueDecision(item, 'approved')}
-                          className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs border-b-4 border-emerald-800 active:border-b-0 active:translate-y-1 cursor-pointer flex items-center justify-center gap-1"
+                          disabled={deletingItemId === item.id}
+                          onClick={() => handleSingleDeleteReceiptItem(item)}
+                          className="w-full py-2 px-3 rounded-xl bg-rose-950/60 hover:bg-rose-800 text-rose-200 border border-rose-500/40 font-black text-[11px] cursor-pointer flex items-center justify-center gap-1.5 transition-colors"
                         >
-                          <Check className="w-4 h-4" />
-                          {queueFilter === 'receipt'
-                            ? '✅ تایید فیش و صدور بلیط'
-                            : '✅ تایید کارت دانشجویی'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleQueueDecision(item, 'rejected')}
-                          className="py-2.5 px-3 rounded-xl bg-rose-700 hover:bg-rose-600 text-white font-black text-xs border-b-4 border-rose-900 active:border-b-0 active:translate-y-1 cursor-pointer flex items-center justify-center gap-1"
-                        >
-                          <X className="w-4 h-4" />
-                          ❌ رد کردن و انتقال به ردشده‌ها
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>
+                            {deletingItemId === item.id ? '⏳ در حال حذف...' : '🗑 حذف از حافظه'}
+                          </span>
                         </button>
                       </div>
                     ) : (
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-current/10">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-current/10">
                         <span className="text-[10px] font-bold opacity-75">
                           ثبت‌شده در پوشه {item.status === 'approved' ? 'تاییدشده‌ها' : 'ردشده‌ها'}
                         </span>
-                        <div className="flex gap-1.5">
+                        <div className="flex flex-wrap gap-1.5">
                           {item.status === 'rejected' && (
                             <button
                               type="button"
@@ -4480,12 +4952,56 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           >
                             🔄 بازگردانی به صف انتظار
                           </button>
+                          <button
+                            type="button"
+                            disabled={deletingItemId === item.id}
+                            onClick={() => handleSingleDeleteReceiptItem(item)}
+                            className="px-2.5 py-1 rounded-lg bg-rose-900/70 hover:bg-rose-700 text-rose-100 border border-rose-500/50 text-[10px] font-black cursor-pointer flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>
+                              {deletingItemId === item.id ? '...' : '🗑 حذف از حافظه'}
+                            </span>
+                          </button>
                         </div>
                       </div>
                     )}
                   </div>
                 );
                 })}
+              </div>
+            )}
+
+            {/* Urgent Student ID Disputes in Section 2 */}
+            {Array.isArray(disputeList) && disputeList.length > 0 && (
+              <div className="p-3.5 rounded-2xl border-2 border-rose-500/50 bg-rose-950/30 space-y-2 text-xs">
+                <div className="font-black text-rose-300">
+                  🚨 اعتراض‌های ثبت‌شده شماره دانشجویی ({disputeList.length.toLocaleString('fa-IR')} مورد):
+                </div>
+                {disputeList.map((dt) => (
+                  <div
+                    key={dt.id}
+                    className="p-2.5 rounded-xl bg-black/30 border border-rose-500/30 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="space-y-1">
+                      <div className="font-black">
+                        {dt.reporterName || dt.fullName} • کد دانشجویی:{' '}
+                        <span className="font-mono text-[#D4AB58]">{dt.studentId}</span> • تلفن:{' '}
+                        <span className="font-mono text-[11px]">{dt.phoneNumber || dt.phone}</span>
+                      </div>
+                      <p className="text-[11px] opacity-90">{dt.explanation}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={deletingItemId === dt.id}
+                      onClick={() => handleSingleDeleteDisputeTicket(dt)}
+                      className="px-3 py-1.5 rounded-xl bg-rose-800 hover:bg-rose-700 text-white font-black text-[11px] cursor-pointer shrink-0 flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{deletingItemId === dt.id ? '...' : '🗑 حذف از حافظه'}</span>
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
 
@@ -4540,44 +5056,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   کنترل قفل/باز شدن KYC و حساب، امتیاز دلخواه و چت مستقیم دوطرفه با دانشجو (در مینی‌اپ و ربات تلگرام)
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full sm:w-auto">
                 {onSyncWithBotServer && (
                   <button
                     type="button"
                     onClick={() => void onSyncWithBotServer()}
-                    className="px-3 py-2 rounded-xl bg-[#D4AB58]/20 hover:bg-[#D4AB58]/30 text-[#D4AB58] border border-[#D4AB58]/40 font-black text-[11px] flex items-center gap-1.5 cursor-pointer"
+                    className="w-full sm:w-auto max-w-full px-3 py-2.5 rounded-xl bg-[#D4AB58]/20 hover:bg-[#D4AB58]/30 text-[#D4AB58] border border-[#D4AB58]/40 font-black text-xs flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug cursor-pointer"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
                     <span>بروزرسانی چت‌ها و کاربران</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={handleExportStudentsCsv}
-                  className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] border-b-2 border-emerald-800 flex items-center gap-1.5 cursor-pointer"
+                  className="w-full sm:w-auto max-w-full px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs border-b-2 border-emerald-800 flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  📊 دانلود اکسل (CSV)
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>📊 دانلود اکسل (CSV)</span>
                 </button>
               </div>
             </div>
 
             {/* Module 3 Sub-View Switcher: Students List vs Two-Way Support Chats */}
-            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-black/20">
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-black/20">
               <button
                 type="button"
                 onClick={() => {
                   playTick();
                   setMod3SubView('users');
                 }}
-                className={`py-2.5 rounded-xl text-xs font-black cursor-pointer transition-all flex items-center justify-center gap-1.5 ${
+                className={`py-2.5 px-2 rounded-xl text-[11px] sm:text-xs font-black cursor-pointer transition-all flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug ${
                   mod3SubView === 'users'
                     ? 'bg-[#D4AB58] text-[#101622] shadow'
                     : 'opacity-75 hover:opacity-100'
                 }`}
               >
-                <Users className="w-4 h-4" />
-                <span>👥 لیست دانشجویان و پرونده ۳۶۰ ({filteredStudents.length.toLocaleString('fa-IR')})</span>
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>لیست دانشجویان ({filteredStudents.length.toLocaleString('fa-IR')})</span>
               </button>
               <button
                 type="button"
@@ -4585,15 +5101,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   playTick();
                   setMod3SubView('chats');
                 }}
-                className={`py-2.5 rounded-xl text-xs font-black cursor-pointer transition-all flex items-center justify-center gap-1.5 ${
+                className={`py-2.5 px-2 rounded-xl text-[11px] sm:text-xs font-black cursor-pointer transition-all flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug ${
                   mod3SubView === 'chats'
                     ? 'bg-[#D4AB58] text-[#101622] shadow'
                     : 'opacity-75 hover:opacity-100'
                 }`}
               >
-                <MessageSquare className="w-4 h-4" />
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" />
                 <span>
-                  💬 تیکت‌ها و گفتگوی دوطرفه با دانشجویان ({supportTicketList.length.toLocaleString('fa-IR')})
+                  تیکت‌ها و چت ({supportTicketList.length.toLocaleString('fa-IR')})
                 </span>
               </button>
             </div>
@@ -4849,24 +5365,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   />
                 </div>
 
-                {Array.isArray(disputeTickets) && disputeTickets.length > 0 && (
+                {Array.isArray(disputeList) && disputeList.length > 0 && (
                   <div className="p-3.5 rounded-2xl border-2 border-rose-500/50 bg-rose-950/30 space-y-2 text-xs">
                     <div className="font-black text-rose-300">
-                      🚨 تیکت‌های فوری اعتراض شماره دانشجویی ({disputeTickets.length.toLocaleString('fa-IR')} مورد):
+                      🚨 تیکت‌های فوری اعتراض شماره دانشجویی ({disputeList.length.toLocaleString('fa-IR')} مورد):
                     </div>
-                    {disputeTickets.map((dt) => (
+                    {disputeList.map((dt) => (
                       <div
                         key={dt.id}
-                        className="p-2.5 rounded-xl bg-black/30 border border-rose-500/30 space-y-1"
+                        className="p-2.5 rounded-xl bg-black/30 border border-rose-500/30 flex flex-wrap items-center justify-between gap-2"
                       >
-                        <div className="flex items-center justify-between font-black">
-                          <span>
-                            {dt.reporterName || dt.fullName} • کد دانشجویی:{' '}
-                            <span className="font-mono text-[#D4AB58]">{dt.studentId}</span>
-                          </span>
-                          <span className="font-mono text-[11px]">{dt.phoneNumber || dt.phone}</span>
+                        <div className="space-y-1 flex-1 min-w-0">
+                          <div className="flex items-center justify-between font-black gap-2">
+                            <span>
+                              {dt.reporterName || dt.fullName} • کد دانشجویی:{' '}
+                              <span className="font-mono text-[#D4AB58]">{dt.studentId}</span>
+                            </span>
+                            <span className="font-mono text-[11px]">{dt.phoneNumber || dt.phone}</span>
+                          </div>
+                          <p className="text-[11px] opacity-90">{dt.explanation}</p>
                         </div>
-                        <p className="text-[11px] opacity-90">{dt.explanation}</p>
+                        <button
+                          type="button"
+                          disabled={deletingItemId === dt.id}
+                          onClick={() => handleSingleDeleteDisputeTicket(dt)}
+                          className="px-3 py-1.5 rounded-xl bg-rose-800 hover:bg-rose-700 text-white font-black text-[11px] cursor-pointer shrink-0 flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{deletingItemId === dt.id ? '...' : '🗑 حذف از حافظه'}</span>
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -4955,14 +5482,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <button
                               type="button"
                               disabled
-                              className="px-2.5 py-1 rounded-lg bg-zinc-700/40 text-zinc-400 border border-zinc-600/40 cursor-not-allowed opacity-60"
+                              className={`px-2.5 py-1 rounded-lg border cursor-not-allowed opacity-70 ${
+                                isNight
+                                  ? 'bg-zinc-700/40 text-zinc-400 border-zinc-600/40'
+                                  : 'bg-[#EAE3D2] text-[#5B6D65] border-[#C8BFA8]'
+                              }`}
                             >
                               🔒 قفل کارت دانشجویی (غیرفعال)
                             </button>
                             <button
                               type="button"
                               disabled
-                              className="px-2.5 py-1 rounded-lg bg-zinc-700/40 text-zinc-400 border border-zinc-600/40 cursor-not-allowed opacity-60"
+                              className={`px-2.5 py-1 rounded-lg border cursor-not-allowed opacity-70 ${
+                                isNight
+                                  ? 'bg-zinc-700/40 text-zinc-400 border-zinc-600/40'
+                                  : 'bg-[#EAE3D2] text-[#5B6D65] border-[#C8BFA8]'
+                              }`}
                             >
                               🔒 مسدودسازی (غیرفعال)
                             </button>
@@ -5275,28 +5810,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <button
                             type="button"
                             disabled
-                            className="py-1.5 px-2 rounded-lg text-[10px] font-black bg-zinc-700/40 text-zinc-400 border border-zinc-600/40 cursor-not-allowed opacity-60"
+                            className={`py-1.5 px-2 rounded-lg text-[10px] font-black border cursor-not-allowed opacity-70 ${
+                              isNight
+                                ? 'bg-zinc-700/40 text-zinc-400 border-zinc-600/40'
+                                : 'bg-[#EAE3D2] text-[#5B6D65] border-[#C8BFA8]'
+                            }`}
                           >
                             🔒 قفل کارت دانشجویی
                           </button>
                           <button
                             type="button"
                             disabled
-                            className="py-1.5 px-2 rounded-lg text-[10px] font-black bg-zinc-700/40 text-zinc-400 border border-zinc-600/40 cursor-not-allowed opacity-60"
+                            className={`py-1.5 px-2 rounded-lg text-[10px] font-black border cursor-not-allowed opacity-70 ${
+                              isNight
+                                ? 'bg-zinc-700/40 text-zinc-400 border-zinc-600/40'
+                                : 'bg-[#EAE3D2] text-[#5B6D65] border-[#C8BFA8]'
+                            }`}
                           >
                             🔒 مسدودسازی
                           </button>
                           <button
                             type="button"
                             disabled
-                            className="py-1.5 px-2 rounded-lg text-[10px] font-black bg-zinc-700/40 text-zinc-400 border border-zinc-600/40 cursor-not-allowed opacity-60"
+                            className={`py-1.5 px-2 rounded-lg text-[10px] font-black border cursor-not-allowed opacity-70 ${
+                              isNight
+                                ? 'bg-zinc-700/40 text-zinc-400 border-zinc-600/40'
+                                : 'bg-[#EAE3D2] text-[#5B6D65] border-[#C8BFA8]'
+                            }`}
                           >
                             🔒 فریز کردن
                           </button>
                           <button
                             type="button"
                             disabled
-                            className="py-1.5 px-2 rounded-lg text-[10px] font-black bg-zinc-700/40 text-zinc-400 border border-zinc-600/40 cursor-not-allowed opacity-60"
+                            className={`py-1.5 px-2 rounded-lg text-[10px] font-black border cursor-not-allowed opacity-70 ${
+                              isNight
+                                ? 'bg-zinc-700/40 text-zinc-400 border-zinc-600/40'
+                                : 'bg-[#EAE3D2] text-[#5B6D65] border-[#C8BFA8]'
+                            }`}
                           >
                             🔒 حذف دسترسی
                           </button>
@@ -5693,11 +6244,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 p-1 rounded-2xl bg-black/20">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5 p-1 rounded-2xl bg-black/20">
               <button
                 type="button"
                 onClick={() => setMod4SubTab('events')}
-                className={`py-2 rounded-xl text-xs font-black cursor-pointer ${
+                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-black whitespace-normal text-center leading-snug break-words cursor-pointer ${
                   mod4SubTab === 'events' ? 'bg-[#D4AB58] text-[#101622]' : 'opacity-75'
                 }`}
               >
@@ -5706,7 +6257,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setMod4SubTab('about')}
-                className={`py-2 rounded-xl text-xs font-black cursor-pointer ${
+                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-black whitespace-normal text-center leading-snug break-words cursor-pointer ${
                   mod4SubTab === 'about' ? 'bg-[#D4AB58] text-[#101622]' : 'opacity-75'
                 }`}
               >
@@ -5715,7 +6266,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setMod4SubTab('professors')}
-                className={`py-2 rounded-xl text-xs font-black cursor-pointer ${
+                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-black whitespace-normal text-center leading-snug break-words cursor-pointer ${
                   mod4SubTab === 'professors' ? 'bg-[#D4AB58] text-[#101622]' : 'opacity-75'
                 }`}
               >
@@ -5724,11 +6275,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setMod4SubTab('channel')}
-                className={`py-2 rounded-xl text-xs font-black cursor-pointer ${
+                className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-black whitespace-normal text-center leading-snug break-words cursor-pointer ${
                   mod4SubTab === 'channel' ? 'bg-[#D4AB58] text-[#101622]' : 'opacity-75'
                 }`}
               >
-                📢 کانال تلگرام (@{normalizeTelegramChannelHandle(channelUrlInput)})
+                📢 کانال (@{normalizeTelegramChannelHandle(channelUrlInput)})
               </button>
             </div>
 
@@ -5916,7 +6467,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         className={`px-3 py-1.5 rounded-xl font-black text-[11px] cursor-pointer transition-all ${
                           eventAllowDiscountInput && eventPriceInput > 0
                             ? 'bg-emerald-600 text-white shadow'
-                            : 'bg-zinc-700 text-zinc-300'
+                            : isNight
+                            ? 'bg-zinc-700 text-zinc-300'
+                            : 'bg-[#EAE3D2] text-[#3D5249] border border-[#C8BFA8]'
                         }`}
                       >
                         {eventPriceInput <= 0
@@ -6122,8 +6675,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 }}
                                 className={`px-2 py-1.5 rounded-xl text-[10px] font-black cursor-pointer ${
                                   isDiscountActive
-                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                    : 'bg-zinc-700/60 text-zinc-300'
+                                    ? isNight
+                                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                      : 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                                    : isNight
+                                    ? 'bg-zinc-700/60 text-zinc-300'
+                                    : 'bg-[#EAE3D2] text-[#3D5249] border border-[#C8BFA8]'
                                 }`}
                                 title="تغییر وضعیت فعال بودن نوار تخفیف امتیازی این کارگاه"
                               >
@@ -6405,171 +6962,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </button>
               </form>
             ) : mod4SubTab === 'professors' ? (
-              <div className="space-y-4">
-                {/* Manual Add Professor Form with Professor Avatar Picker */}
-                <form
-                  onSubmit={handleAddProfessor}
-                  className={`p-4 rounded-2xl border space-y-3 text-xs ${subCardClass}`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-black">
-                      ➕ افزودن استاد جدید به همراه انتخاب آواتار استاد:
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveModule(6);
-                        setMod6SubTab('avatars');
-                      }}
-                      className="text-[10px] font-black text-[#D4AB58] underline cursor-pointer"
-                    >
-                      + آپلود آواتار جدید برای اساتید
-                    </button>
-                  </div>
-
-                  {/* Professor Avatar Selector */}
-                  <div className="flex gap-2 overflow-x-auto pb-1">
-                    {professorAvatarsList.map((av) => (
-                      <button
-                        key={av.id}
-                        type="button"
-                        onClick={() => {
-                          playTick();
-                          setProfAvatarInput(av.imageUrl);
-                        }}
-                        className={`p-2 rounded-xl border shrink-0 flex flex-col items-center gap-1 cursor-pointer ${
-                          profAvatarInput === av.imageUrl
-                            ? 'border-[#D4AB58] bg-[#D4AB58]/20'
-                            : 'border-current/15'
-                        }`}
-                      >
-                        <PixelImage
-                          filename={av.imageUrl}
-                          alt={av.title}
-                          className="w-9 h-9 object-contain"
-                        />
-                        <span className="text-[9px] font-bold">{av.title}</span>
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={profNameInput}
-                      onChange={(e) => setProfNameInput(e.target.value)}
-                      placeholder="نام استاد (مثلاً: دکتر علی اصغری)"
-                      className={`px-3 py-2 rounded-xl border text-xs font-bold ${inputClass}`}
-                    />
-                    <input
-                      type="text"
-                      value={profTitleInput}
-                      onChange={(e) => setProfTitleInput(e.target.value)}
-                      placeholder="مرتبه علمی (مثلاً: دانشیار گروه صنایع)"
-                      className={`px-3 py-2 rounded-xl border text-xs font-bold ${inputClass}`}
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={profOfficeInput}
-                      onChange={(e) => setProfOfficeInput(e.target.value)}
-                      placeholder="شماره اتاق"
-                      className={`px-3 py-2 rounded-xl border text-xs font-bold ${inputClass}`}
-                    />
-                    <input
-                      type="text"
-                      value={profHoursInput}
-                      onChange={(e) => setProfHoursInput(e.target.value)}
-                      placeholder="ساعات حضور در دفتر"
-                      className={`px-3 py-2 rounded-xl border text-xs font-bold ${inputClass}`}
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="w-full py-2.5 rounded-xl bg-[#D4AB58] text-[#101622] font-black text-xs cursor-pointer"
-                  >
-                    ثبت استاد با آواتار انتخابی در رادار دانشکده
-                  </button>
-                </form>
-
-                {/* Professors List with Live Presence Toggle & Avatar Switcher */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                  {(Array.isArray(profList) ? profList : []).map((prof) => (
-                    <div
-                      key={prof.id}
-                      className={`p-3.5 rounded-2xl border space-y-2.5 text-xs ${subCardClass}`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                          <div className="w-11 h-11 rounded-xl overflow-hidden border border-[#D4AB58]/50 bg-black/20 p-1 shrink-0">
-                            <PixelImage
-                              filename={prof.avatar}
-                              alt={prof.name}
-                              className="w-full h-full object-contain"
-                            />
-                          </div>
-                          <div>
-                            <div className="font-black">{prof.name}</div>
-                            <div className="text-[11px] font-bold opacity-80">
-                              {prof.office} • {prof.officeHours}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleProfessorOffice(prof.id)}
-                            className={`px-3 py-1.5 rounded-xl font-black text-[11px] cursor-pointer transition-all shrink-0 ${
-                              prof.isCurrentlyInOffice
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-zinc-700 text-zinc-200'
-                            }`}
-                          >
-                            {prof.isCurrentlyInOffice ? '🟢 حضور در دفتر' : '⚪ خارج از دفتر'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteProfessor(prof.id, prof.name)}
-                            className="p-1.5 rounded-xl bg-rose-500/20 text-rose-400 cursor-pointer"
-                            title="حذف استاد"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Quick Avatar Switcher for existing professor */}
-                      <div className="pt-2 border-t border-current/10 flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-bold opacity-75">
-                          تغییر سریع آواتار استاد:
-                        </span>
-                        <div className="flex gap-1 overflow-x-auto">
-                          {professorAvatarsList.map((av) => (
-                            <button
-                              key={av.id}
-                              type="button"
-                              onClick={() => handleChangeProfessorAvatar(prof.id, av.imageUrl)}
-                              className={`w-7 h-7 rounded-lg border p-0.5 cursor-pointer ${
-                                prof.avatar === av.imageUrl
-                                  ? 'border-[#D4AB58] bg-[#D4AB58]/25'
-                                  : 'border-current/15 opacity-70 hover:opacity-100'
-                              }`}
-                              title={av.title}
-                            >
-                              <PixelImage
-                                filename={av.imageUrl}
-                                alt={av.title}
-                                className="w-full h-full object-contain"
-                              />
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <AdminProfessorsManager
+                professors={profList}
+                isNight={isNight}
+                subCardClass={subCardClass}
+                inputClass={inputClass}
+                showVroomButton={botConfigDraft.showVroomButton !== false}
+                onToggleShowVroomButton={(nextValue) => {
+                  const nextConfig: BotConfigSettings = {
+                    ...botConfigDraft,
+                    showVroomButton: nextValue,
+                  };
+                  setBotConfigDraft(nextConfig);
+                  saveStoredBotConfig(nextConfig);
+                  onUpdateBotConfig?.(nextConfig);
+                  void saveAdminBotConfigToBot({
+                    ...nextConfig,
+                    badgesCatalog: badgeList,
+                    adminsCatalog: adminList,
+                    timersCatalog: timerList,
+                    questsCatalog: questList,
+                    action: 'save_config',
+                  });
+                  appendLog(
+                    nextValue
+                      ? 'فعال‌سازی نمایش دکمه ورود به Vroom برای دانشجوها'
+                      : 'مخفی‌سازی دکمه ورود به Vroom برای دانشجوها',
+                    'showVroomButton',
+                    'info'
+                  );
+                  triggerToast(
+                    nextValue
+                      ? '✅ دکمه «ورود به Vroom» و برچسب اتاق مجازی برای دانشجوها فعال و همگام‌سازی شد.'
+                      : '🔒 دکمه «ورود به Vroom» و برچسب اتاق مجازی برای دانشجوها مخفی و همگام‌سازی شد.'
+                  );
+                }}
+                onUpdateProfessors={(nextProfs) => {
+                  setProfList(nextProfs);
+                  onUpdateProfessors?.(nextProfs);
+                }}
+                onLog={(action, target, severity) => appendLog(action, target, severity)}
+                onToast={(msg) => triggerToast(msg)}
+              />
             ) : (
               <div className="space-y-4">
                 {/* =========================================================
@@ -7049,16 +7483,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             {/* Sub-section B: Admin-Only Looti AI Chat */}
-            <div className={`p-4 rounded-2xl border space-y-3 ${subCardClass}`}>
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-black flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-[#D4AB58]" />
-                  دستیار مشتی انجمن علمی مهندسی صنایع (سلام ستون!، روی چشمم، حله رفیق)
+            <div
+              id="admin-ai-chat-section"
+              className={`p-3.5 sm:p-4 rounded-2xl border space-y-3 ${subCardClass}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-black flex items-center gap-1.5 min-w-0 flex-1 leading-snug">
+                  <Sparkles className="w-4 h-4 text-[#D4AB58] shrink-0" />
+                  <span className="break-words">
+                    دستیار هوشمند ادمین (متصل به کلودفلر • بدون نیاز به کلید مرورگر)
+                  </span>
                 </span>
                 <select
                   value={aiModelId}
                   onChange={(e) => setAiModelId(e.target.value as LootiModelId)}
-                  className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold ${inputClass}`}
+                  className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold shrink-0 ${inputClass}`}
                 >
                   <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
                   <option value="gemini-3.6-flash">Gemini 3.6 Flash</option>
@@ -7066,14 +7505,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </select>
               </div>
 
-              <div className="max-h-44 overflow-y-auto space-y-2 p-2.5 rounded-xl bg-black/20">
+              {/* 3 Quick Prompts for Instant Admin Guidance */}
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-bold opacity-75">
+                  ⚡ پرسش‌های آماده راهنمای پنل ادمین:
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'چطور برنامه یه استاد رو از روی عکس آپدیت کنم؟',
+                    'چطور متن یا دکمه یه بخش از ربات رو عوض کنم؟',
+                    'چطور فیش‌ها و حافظه کلودفلر رو پاکسازی کنم؟',
+                  ].map((quickPrompt) => (
+                    <button
+                      key={quickPrompt}
+                      type="button"
+                      disabled={isAiBusy}
+                      onClick={() => void handleSendAdminAi(quickPrompt)}
+                      className={`w-full sm:w-auto max-w-full px-2.5 py-2 rounded-xl border text-[11px] font-bold text-right whitespace-normal leading-snug break-words cursor-pointer transition-all active:scale-[0.99] disabled:opacity-50 ${
+                        isNight
+                          ? 'bg-[#151F2E] hover:bg-[#1E2C42] border-[#D4AB58]/35 text-[#F6F1E7]'
+                          : 'bg-[#FFFFFF] hover:bg-[#F5EFE2] border-[#8F6B24]/40 text-[#14201B]'
+                      }`}
+                    >
+                      💡 {quickPrompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="max-h-60 overflow-y-auto overflow-x-hidden space-y-2 p-2.5 rounded-xl bg-black/20">
                 {(Array.isArray(aiMessages) ? aiMessages : []).map((msg) => (
                   <div
                     key={msg.id}
-                    className={`p-2.5 rounded-xl text-xs font-medium leading-relaxed ${
+                    className={`p-2.5 rounded-xl text-xs font-medium leading-relaxed whitespace-pre-wrap break-words overflow-hidden ${
                       msg.sender === 'user'
-                        ? 'bg-[#354B40] text-[#F6F1E7] ml-6'
-                        : 'bg-[#1D283A] border border-[#D4AB58]/30 text-[#F6F1E7] mr-4'
+                        ? 'bg-[#354B40] text-[#F6F1E7] mr-auto max-w-[92%]'
+                        : 'bg-[#1D283A] border border-[#D4AB58]/30 text-[#F6F1E7] ml-auto max-w-[96%]'
                     }`}
                   >
                     {msg.text}
@@ -7081,7 +7548,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 ))}
               </div>
 
-              <div className="flex gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <input
                   type="text"
                   value={aiChatInput}
@@ -7089,14 +7556,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleSendAdminAi();
                   }}
-                  placeholder="دستور یا سوال خود را از دستیار مشتی بپرسید..."
-                  className={`flex-1 px-3 py-2 rounded-xl border text-xs font-bold ${inputClass}`}
+                  placeholder="سوال مدیریتی یا راهنمای بخش مورد نظر را بنویسید..."
+                  className={`flex-1 min-w-0 px-3 py-2 rounded-xl border text-xs font-bold ${inputClass}`}
                 />
                 <button
                   type="button"
                   onClick={() => handleSendAdminAi()}
                   disabled={isAiBusy}
-                  className="px-4 py-2 rounded-xl bg-[#D4AB58] text-[#101622] font-black text-xs cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-[#D4AB58] text-[#101622] font-black text-xs cursor-pointer shrink-0"
                 >
                   {isAiBusy ? '...' : 'ارسال'}
                 </button>
@@ -7199,18 +7666,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </p>
               </div>
 
-              <div className="flex flex-wrap gap-1.5 p-1 rounded-2xl bg-black/25 shrink-0">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-1.5 p-1 rounded-2xl bg-black/25 w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={() => {
                     playSwitch();
                     setMod6SubTab('lootbox');
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
+                  className={`px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-black whitespace-normal text-center leading-snug cursor-pointer ${
                     mod6SubTab === 'lootbox' ? 'bg-[#D4AB58] text-[#101622]' : 'opacity-80'
                   }`}
                 >
-                  🎰 مدیریت جوایز صندوقچه‌ها و درصد شانس
+                  🎰 صندوقچه‌ها و شانس
                 </button>
                 <button
                   type="button"
@@ -7218,11 +7685,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     playSwitch();
                     setMod6SubTab('medals');
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
+                  className={`px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-black whitespace-normal text-center leading-snug cursor-pointer ${
                     mod6SubTab === 'medals' ? 'bg-[#D4AB58] text-[#101622]' : 'opacity-80'
                   }`}
                 >
-                  🏅 ساخت و اعطای مدال ({badgeList.length})
+                  🏅 مدال‌ها ({badgeList.length})
                 </button>
                 <button
                   type="button"
@@ -7230,11 +7697,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     playSwitch();
                     setMod6SubTab('avatars');
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
+                  className={`px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-black whitespace-normal text-center leading-snug cursor-pointer ${
                     mod6SubTab === 'avatars' ? 'bg-[#D4AB58] text-[#101622]' : 'opacity-80'
                   }`}
                 >
-                  🎭 استودیو آواتارها ({avatarList.length})
+                  🎭 آواتارها ({avatarList.length})
                 </button>
                 <button
                   type="button"
@@ -7242,7 +7709,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     playSwitch();
                     setMod6SubTab('discounts');
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
+                  className={`px-2.5 py-2 rounded-xl text-[11px] sm:text-xs font-black whitespace-normal text-center leading-snug cursor-pointer ${
                     mod6SubTab === 'discounts' ? 'bg-[#D4AB58] text-[#101622]' : 'opacity-80'
                   }`}
                 >
@@ -7595,11 +8062,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       return (
                         <div
                           key={chest.id}
-                          className={`p-3.5 rounded-2xl border space-y-3 ${cardSurfaceClass}`}
+                          className={`p-3 sm:p-3.5 rounded-2xl border space-y-3 overflow-hidden ${cardSurfaceClass}`}
                         >
-                          {/* Chest Header: Editable Title, Editable Cost & Delete Chest */}
+                          {/* Chest Header: Editable Title (min-w-0), Compact Delete & Editable Cost */}
                           <div className="space-y-2 border-b border-current/10 pb-2.5">
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
                               <input
                                 type="text"
                                 value={chest.title}
@@ -7607,7 +8074,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                   const val = e.target.value;
                                   updateThisChest((c) => ({ ...c, title: val }));
                                 }}
-                                className={`flex-1 px-2.5 py-1.5 rounded-xl border text-xs font-black text-[#D4AB58] ${inputClass}`}
+                                className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border text-xs font-black text-[#D4AB58] ${inputClass}`}
                                 placeholder="نام صندوقچه..."
                               />
                               {allChests.length > 1 && (
@@ -7628,19 +8095,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                       `🗑️ صندوقچه «${chest.title}» حذف شد.`
                                     );
                                   }}
-                                  className="px-2.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 text-[10px] font-black flex items-center gap-1 cursor-pointer shrink-0"
+                                  className="px-2.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 text-[11px] font-black flex items-center gap-1 cursor-pointer shrink-0"
                                   title="حذف کامل این صندوقچه"
+                                  aria-label={`حذف ${chest.title}`}
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>حذف صندوقچه</span>
+                                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>حذف</span>
                                 </button>
                               )}
                             </div>
 
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
                                 <span className="text-[10px] font-bold opacity-85">
-                                  هزینه ورودی (💎 الماس):
+                                  هزینه ورودی (💎):
                                 </span>
                                 <input
                                   type="text"
@@ -7660,7 +8128,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               </div>
 
                               <span
-                                className={`text-[10px] font-mono font-black px-2 py-0.5 rounded-lg ${
+                                className={`text-[10px] font-mono font-black px-2 py-0.5 rounded-lg shrink-0 ${
                                   totalChance === 100
                                     ? 'bg-emerald-500/20 text-emerald-400'
                                     : 'bg-amber-500/20 text-amber-300'
@@ -7671,31 +8139,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             </div>
                           </div>
 
-                          {/* Prizes Inside This Chest */}
+                          {/* Prizes Inside This Chest (Clean 2-Row Mobile Layout) */}
                           <div className="space-y-2">
                             {chest.prizes.map((prize) => (
                               <div
                                 key={prize.id}
-                                className={`p-2.5 rounded-xl border space-y-2 ${subCardClass}`}
+                                className={`p-2.5 rounded-xl border space-y-2 overflow-hidden ${subCardClass}`}
                               >
+                                {/* Row 1: Full-width Prize Title Input */}
+                                <div className="w-full min-w-0">
+                                  <input
+                                    type="text"
+                                    value={prize.title}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      updateThisChest((c) => ({
+                                        ...c,
+                                        prizes: c.prizes.map((p) =>
+                                          p.id === prize.id ? { ...p, title: val } : p
+                                        ),
+                                      }));
+                                    }}
+                                    placeholder="عنوان جایزه..."
+                                    className={`w-full min-w-0 px-2.5 py-1.5 rounded-lg border text-xs font-black ${inputClass}`}
+                                  />
+                                </div>
+
+                                {/* Row 2: Chance Percentage Input + % + Delete Prize Button */}
                                 <div className="flex items-center justify-between gap-2">
-                                  <div className="min-w-0 flex-1">
-                                    <input
-                                      type="text"
-                                      value={prize.title}
-                                      onChange={(e) => {
-                                        const val = e.target.value;
-                                        updateThisChest((c) => ({
-                                          ...c,
-                                          prizes: c.prizes.map((p) =>
-                                            p.id === prize.id ? { ...p, title: val } : p
-                                          ),
-                                        }));
-                                      }}
-                                      className={`w-full px-2 py-1 rounded-lg border text-xs font-black ${inputClass}`}
-                                    />
-                                  </div>
-                                  <div className="flex items-center gap-1 shrink-0">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-[10px] font-bold opacity-80 shrink-0">
+                                      شانس برنده شدن:
+                                    </span>
                                     <input
                                       type="text"
                                       inputMode="numeric"
@@ -7719,58 +8194,58 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                           ),
                                         }));
                                       }}
-                                      className={`w-16 px-2 py-1 rounded-lg border text-center font-mono font-black text-xs ${inputClass}`}
+                                      className={`w-16 px-2 py-1 rounded-lg border text-center font-mono font-black text-xs shrink-0 ${inputClass}`}
                                     />
-                                    <span className="text-xs font-black">%</span>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        updateThisChest((c) => ({
-                                          ...c,
-                                          prizes: c.prizes.filter(
-                                            (p) => p.id !== prize.id
-                                          ),
-                                        }))
-                                      }
-                                      className="p-1.5 rounded-lg bg-rose-500/20 text-rose-400 cursor-pointer"
-                                      title="حذف جایزه"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
+                                    <span className="text-xs font-black shrink-0">%</span>
                                   </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateThisChest((c) => ({
+                                        ...c,
+                                        prizes: c.prizes.filter(
+                                          (p) => p.id !== prize.id
+                                        ),
+                                      }))
+                                    }
+                                    className="px-2 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 text-[10px] font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                    title="حذف جایزه"
+                                    aria-label={`حذف جایزه ${prize.title}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                    <span>حذف</span>
+                                  </button>
                                 </div>
 
-                                {/* Quick Percentage Preset Chips so Admin never gets stuck on 0 */}
-                                <div className="flex items-center justify-between gap-1 pt-1 border-t border-current/10">
-                                  <span className="text-[9px] font-bold opacity-70">
-                                    تنظیم سریع درصد شانس:
+                                {/* Row 3: Quick Percentage Preset Chips (Cleanly Wrapped) */}
+                                <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-current/10">
+                                  <span className="text-[9.5px] font-bold opacity-70 ml-1">
+                                    شانس سریع:
                                   </span>
-                                  <div className="flex items-center gap-1 flex-wrap">
-                                    {[0, 10, 20, 25, 50, 75, 100].map((presetPct) => (
-                                      <button
-                                        key={presetPct}
-                                        type="button"
-                                        onClick={() => {
-                                          playTick();
-                                          updateThisChest((c) => ({
-                                            ...c,
-                                            prizes: c.prizes.map((p) =>
-                                              p.id === prize.id
-                                                ? { ...p, chancePercent: presetPct }
-                                                : p
-                                            ),
-                                          }));
-                                        }}
-                                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-black cursor-pointer transition-all ${
-                                          prize.chancePercent === presetPct
-                                            ? 'bg-[#D4AB58] text-[#101622]'
-                                            : 'bg-black/25 hover:bg-black/40 opacity-80'
-                                        }`}
-                                      >
-                                        {presetPct}%
-                                      </button>
-                                    ))}
-                                  </div>
+                                  {[0, 10, 20, 25, 50, 75, 100].map((presetPct) => (
+                                    <button
+                                      key={presetPct}
+                                      type="button"
+                                      onClick={() => {
+                                        playTick();
+                                        updateThisChest((c) => ({
+                                          ...c,
+                                          prizes: c.prizes.map((p) =>
+                                            p.id === prize.id
+                                              ? { ...p, chancePercent: presetPct }
+                                              : p
+                                          ),
+                                        }));
+                                      }}
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-black cursor-pointer transition-all ${
+                                        prize.chancePercent === presetPct
+                                          ? 'bg-[#D4AB58] text-[#101622]'
+                                          : 'bg-black/20 hover:bg-black/35 opacity-85'
+                                      }`}
+                                    >
+                                      {presetPct}%
+                                    </button>
+                                  ))}
                                 </div>
                               </div>
                             ))}
@@ -8491,7 +8966,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 className={`px-2.5 py-1 rounded-lg text-[10px] font-black shrink-0 cursor-pointer ${
                                   active
                                     ? 'bg-emerald-600 text-white'
-                                    : 'bg-zinc-700 text-zinc-300'
+                                    : isNight
+                                    ? 'bg-zinc-700 text-zinc-300'
+                                    : 'bg-[#EAE3D2] text-[#3D5249] border border-[#C8BFA8]'
                                 }`}
                               >
                                 {active ? '✅ فعال' : '🚫 غیرفعال'}
@@ -8986,28 +9463,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <button
                           type="button"
                           disabled
-                          className="py-1.5 px-2 rounded-lg text-[10px] font-black bg-zinc-700/40 text-zinc-400 border border-zinc-600/40 cursor-not-allowed opacity-60"
+                          className={`py-1.5 px-2 rounded-lg text-[10px] font-black border cursor-not-allowed opacity-70 ${
+                            isNight
+                              ? 'bg-zinc-700/40 text-zinc-400 border-zinc-600/40'
+                              : 'bg-[#EAE3D2] text-[#5B6D65] border-[#C8BFA8]'
+                          }`}
                         >
                           🔒 قفل کارت دانشجویی
                         </button>
                         <button
                           type="button"
                           disabled
-                          className="py-1.5 px-2 rounded-lg text-[10px] font-black bg-zinc-700/40 text-zinc-400 border border-zinc-600/40 cursor-not-allowed opacity-60"
+                          className={`py-1.5 px-2 rounded-lg text-[10px] font-black border cursor-not-allowed opacity-70 ${
+                            isNight
+                              ? 'bg-zinc-700/40 text-zinc-400 border-zinc-600/40'
+                              : 'bg-[#EAE3D2] text-[#5B6D65] border-[#C8BFA8]'
+                          }`}
                         >
                           🔒 مسدودسازی
                         </button>
                         <button
                           type="button"
                           disabled
-                          className="py-1.5 px-2 rounded-lg text-[10px] font-black bg-zinc-700/40 text-zinc-400 border border-zinc-600/40 cursor-not-allowed opacity-60"
+                          className={`py-1.5 px-2 rounded-lg text-[10px] font-black border cursor-not-allowed opacity-70 ${
+                            isNight
+                              ? 'bg-zinc-700/40 text-zinc-400 border-zinc-600/40'
+                              : 'bg-[#EAE3D2] text-[#5B6D65] border-[#C8BFA8]'
+                          }`}
                         >
                           🔒 فریز کردن
                         </button>
                         <button
                           type="button"
                           disabled
-                          className="py-1.5 px-2 rounded-lg text-[10px] font-black bg-zinc-700/40 text-zinc-400 border border-zinc-600/40 cursor-not-allowed opacity-60"
+                          className={`py-1.5 px-2 rounded-lg text-[10px] font-black border cursor-not-allowed opacity-70 ${
+                            isNight
+                              ? 'bg-zinc-700/40 text-zinc-400 border-zinc-600/40'
+                              : 'bg-[#EAE3D2] text-[#5B6D65] border-[#C8BFA8]'
+                          }`}
                         >
                           🔒 حذف دسترسی
                         </button>
@@ -9028,7 +9521,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
 
                     {/* Selective Visual Edit Permission Toggle */}
-                    <div className="pt-2 border-t border-current/10 flex items-center justify-between gap-2">
+                    <div className="pt-2 border-t border-current/10 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-black text-[#D4AB58]">
                         ✏️ دسترسی به ویرایش دستی متن‌های مینی‌اپ:
                       </span>
@@ -9062,7 +9555,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           className={`px-3 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition-all ${
                             hasVisualEditPerm
                               ? 'bg-emerald-600 text-white border-emerald-400'
-                              : 'bg-zinc-800 text-zinc-300 border-zinc-600'
+                              : isNight
+                              ? 'bg-zinc-800 text-zinc-300 border-zinc-600'
+                              : 'bg-[#EAE3D2] text-[#3D5249] border-[#C8BFA8]'
                           }`}
                         >
                           {hasVisualEditPerm ? 'فعال ✓ (کلیک جهت لغو)' : 'غیرفعال ✕ (کلیک جهت اعطا)'}
@@ -9077,75 +9572,181 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         )}
 
         {/* ===================================================================
-            MODULE 8: 📊 ۸. مانیتورینگ کلودفلر و پاکسازی + لاگ امنیتی
+            MODULE 8: 📊 ۸. وضعیت اتصال کلودفلر و دیتابیس (۱۰۰٪ واقعی و زنده) + لاگ امنیتی
            =================================================================== */}
         {activeModule === 8 && (
           <div className={`rounded-3xl p-4 lg:p-6 border space-y-4 ${cardSurfaceClass}`}>
-            <div className="border-b border-current/10 pb-3">
-              <h2 className="text-sm lg:text-base font-black">
-                📊 ۸. مانیتورینگ سهمیه کلودفلر، پاکسازی خودکار و لاگ امنیتی
-              </h2>
-              <p
-                className={`text-[11px] font-bold ${
-                  isNight ? 'text-[#A3C1AD]' : 'text-[#3D5249]'
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-current/10 pb-3">
+              <div>
+                <h2 className="text-sm lg:text-base font-black">
+                  📊 ۸. وضعیت اتصال کلودفلر و دیتابیس (آمار ۱۰۰٪ واقعی سرور) و لاگ امنیتی
+                </h2>
+                <p
+                  className={`text-[11px] font-bold ${
+                    isNight ? 'text-[#A3C1AD]' : 'text-[#3D5249]'
+                  }`}
+                >
+                  گزارش زنده از ورکر کلودفلر (<code dir="ltr">/api/miniapp/admin-cleanup</code>) بدون هیچ عدد فرضی یا ساختگی
+                </p>
+              </div>
+              <span
+                className={`px-3 py-1 rounded-xl text-[11px] font-black border ${
+                  cfConnected
+                    ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+                    : 'bg-amber-500/20 text-amber-400 border-amber-500/40'
                 }`}
               >
-                رصد زنده مصرف Cloudflare Workers/KV و پاکسازی فایل‌های ۲۵ تا ۳۰ روزه
-              </p>
+                {isLoadingCfTelemetry
+                  ? '⏳ در حال استعلام زنده از کلودفلر...'
+                  : cfConnected
+                  ? `✅ متصل به کلودفلر (${cfPingMs ?? '--'} ms)`
+                  : '⚠️ در انتظار پاسخ سرور کلودفلر'}
+              </span>
             </div>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-              {[
-                {
-                  title: 'Worker Requests (روزانه)',
-                  used: cfStats.workerRequestsUsed,
-                  max: cfStats.workerRequestsMax,
-                  unit: 'درخواست',
-                },
-                {
-                  title: 'KV Reads (خوانش روزانه)',
-                  used: cfStats.kvReadsUsed,
-                  max: cfStats.kvReadsMax,
-                  unit: 'خوانش',
-                },
-                {
-                  title: 'KV Writes (نوشتن روزانه)',
-                  used: cfStats.kvWritesUsed,
-                  max: cfStats.kvWritesMax,
-                  unit: 'عملیات',
-                },
-                {
-                  title: 'Storage (فضای ۱ گیگابایت)',
-                  used: cfStats.storageMbUsed,
-                  max: cfStats.storageMbMax,
-                  unit: 'MB',
-                },
-              ].map((gauge) => {
-                const pct = Math.min(100, Math.round((gauge.used / gauge.max) * 100));
-                return (
-                  <div
-                    key={gauge.title}
-                    className={`p-3 rounded-2xl border space-y-1.5 ${subCardClass}`}
+            {/* 1. Real Cloudflare Server Connection, Version, Time, KV & AI Status */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className={`p-3.5 rounded-2xl border space-y-1.5 ${subCardClass}`}>
+                <div className="text-[11px] font-black text-[#D4AB58]">
+                  🌐 ۱. پینگ واقعی و آدرس سرور کلودفلر
+                </div>
+                <div className="flex items-center justify-between font-black">
+                  <span>پینگ زنده سرور:</span>
+                  <span className="font-mono text-emerald-400" dir="ltr">
+                    {cfPingMs !== null ? `${cfPingMs} ms` : 'در حال سنجش...'}
+                  </span>
+                </div>
+                <div
+                  className="text-[10px] font-mono opacity-85 break-all bg-black/25 p-2 rounded-xl border border-current/10"
+                  dir="ltr"
+                >
+                  {BOT_WORKER_BASE_URL}
+                </div>
+              </div>
+
+              <div className={`p-3.5 rounded-2xl border space-y-1.5 ${subCardClass}`}>
+                <div className="text-[11px] font-black text-[#D4AB58]">
+                  ⚙️ ۲. نسخه واقعی ورکر و ساعت سرور ایران
+                </div>
+                <div className="flex items-center justify-between font-black">
+                  <span>نسخه فعال Worker:</span>
+                  <span className="font-mono text-emerald-400" dir="ltr">
+                    {cfTelemetry?.workerVersion || 'در حال دریافت...'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between font-bold text-[11px] pt-1 border-t border-current/10 gap-2">
+                  <span>ساعت دقیق سرور:</span>
+                  <span className="font-black">
+                    {cfTelemetry?.serverTimeStr || 'در حال دریافت...'}
+                  </span>
+                </div>
+              </div>
+
+              <div className={`p-3.5 rounded-2xl border space-y-1.5 ${subCardClass}`}>
+                <div className="text-[11px] font-black text-[#D4AB58]">
+                  🤖 ۳. وضعیت دیتابیس KV و موتور هوش مصنوعی سرور
+                </div>
+                <div className="flex items-center justify-between font-black">
+                  <span>اتصال دیتابیس KV:</span>
+                  <span
+                    className={
+                      cfTelemetry?.kvBound ? 'text-emerald-400' : 'text-rose-400'
+                    }
                   >
-                    <div className="text-[11px] font-black">{gauge.title}</div>
-                    <div className="text-xs font-black text-emerald-500" dir="ltr">
-                      {gauge.used.toLocaleString()} / {gauge.max.toLocaleString()} {gauge.unit}
-                    </div>
-                    <div className="w-full h-2 rounded-full bg-black/40 overflow-hidden">
-                      <div
-                        className="h-full bg-emerald-500 rounded-full transition-all"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
+                    {cfTelemetry
+                      ? cfTelemetry.kvBound
+                        ? 'متصل و فعال ✅'
+                        : 'غیرفعال ❌'
+                      : '...'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between font-black">
+                  <span>کلید هوش مصنوعی سرور:</span>
+                  <span
+                    className={
+                      cfTelemetry?.aiConfigured ? 'text-emerald-400' : 'text-rose-400'
+                    }
+                  >
+                    {cfTelemetry
+                      ? cfTelemetry.aiConfigured
+                        ? 'تنظیم‌شده در سرور ✅'
+                        : 'تنظیم‌نشده ❌'
+                      : '...'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[11px] font-bold pt-1 border-t border-current/10">
+                  <span>مدل فعال سرور:</span>
+                  <span className="font-mono font-black text-[#D4AB58]" dir="ltr">
+                    {cfTelemetry?.activeAiModel || 'gemini-3.8-flash'}
+                  </span>
+                </div>
+              </div>
             </div>
 
+            {/* 2. Real Live KV Database Record Counts */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              <div className={`p-3.5 rounded-2xl border space-y-1 ${subCardClass}`}>
+                <div className="text-[11px] font-bold opacity-85">
+                  👥 کل کاربران ثبت‌شده در KV
+                </div>
+                <div className="text-base lg:text-lg font-black text-[#D4AB58]">
+                  {cfTelemetry
+                    ? `${cfTelemetry.totalUsersInKv.toLocaleString('fa-IR')} دانشجو`
+                    : '...'}
+                </div>
+                <div className="text-[10px] font-mono opacity-70" dir="ltr">
+                  telemetry.totalUsersInKv
+                </div>
+              </div>
+
+              <div className={`p-3.5 rounded-2xl border space-y-1 ${subCardClass}`}>
+                <div className="text-[11px] font-bold opacity-85">
+                  🎓 کل ثبت‌نام‌های کارگاه در KV
+                </div>
+                <div className="text-base lg:text-lg font-black text-emerald-400">
+                  {cfTelemetry
+                    ? `${cfTelemetry.totalRegistrationsInKv.toLocaleString('fa-IR')} ثبت‌نام`
+                    : '...'}
+                </div>
+                <div className="text-[10px] font-mono opacity-70" dir="ltr">
+                  telemetry.totalRegistrationsInKv
+                </div>
+              </div>
+
+              <div className={`p-3.5 rounded-2xl border space-y-1 ${subCardClass}`}>
+                <div className="text-[11px] font-bold opacity-85">
+                  ⏳ فیش‌ها و مدارک در انتظار
+                </div>
+                <div className="text-base lg:text-lg font-black text-amber-400">
+                  {cfTelemetry
+                    ? `${cfTelemetry.pendingReceiptsCount.toLocaleString('fa-IR')} مورد`
+                    : '...'}
+                </div>
+                <div className="text-[10px] font-mono opacity-70" dir="ltr">
+                  telemetry.pendingReceiptsCount
+                </div>
+              </div>
+
+              <div className={`p-3.5 rounded-2xl border space-y-1 ${subCardClass}`}>
+                <div className="text-[11px] font-bold opacity-85">
+                  💬 کل تیکت‌ها و چت‌های KV
+                </div>
+                <div className="text-base lg:text-lg font-black text-sky-400">
+                  {cfTelemetry
+                    ? `${cfTelemetry.totalThreadsInKv.toLocaleString('fa-IR')} گفتگو`
+                    : '...'}
+                </div>
+                <div className="text-[10px] font-mono opacity-70" dir="ltr">
+                  telemetry.totalThreadsInKv
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Live Retest & Deep Cleanup Buttons */}
             <div className={`p-4 rounded-2xl border space-y-3 text-xs ${subCardClass}`}>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-black">
-                  🧹 چرخه پاکسازی خودکار تصاویر فیش‌ها و کش:
+                  🧹 عملیات زنده تست اتصال و پاکسازی عمیق حافظه سرور کلودفلر:
                 </span>
                 <div className="flex gap-1.5">
                   {[25, 30].map((days) => (
@@ -9167,14 +9768,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   ))}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={handleManualCleanup}
-                className="w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-black flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw className="w-4 h-4" />
-                اجرای فوری پاکسازی و بهینه‌سازی حافظه کلودفلر
-              </button>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={isLoadingCfTelemetry}
+                  onClick={() => void handleRefreshCloudflareTelemetry(false)}
+                  className="w-full max-w-full py-2.5 px-3 rounded-xl bg-[#D4AB58] hover:bg-[#e1b864] text-[#101622] text-xs font-black flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug break-words cursor-pointer shadow"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 shrink-0 ${isLoadingCfTelemetry ? 'animate-spin' : ''}`}
+                  />
+                  <span>
+                    {isLoadingCfTelemetry
+                      ? '⏳ در حال تست اتصال...'
+                      : '🔄 تست اتصال و بروزرسانی آمار کلودفلر'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isRunningDeepCleanup}
+                  onClick={handleManualCleanup}
+                  className="w-full max-w-full py-2.5 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-black flex items-center justify-center gap-1.5 whitespace-normal text-center leading-snug break-words cursor-pointer shadow"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isRunningDeepCleanup
+                      ? '⏳ در حال پاکسازی حافظه...'
+                      : '🧹 اجرای پاکسازی عمیق حافظه کلودفلر'}
+                  </span>
+                </button>
+              </div>
             </div>
 
             <div className="space-y-2 text-xs">
@@ -9463,12 +10088,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {/* 3. BROADCAST MESSAGE TO ALL TELEGRAM BOT MEMBERS */}
             <form
+              id="admin-broadcast-section"
               onSubmit={handleSendBroadcastToBot}
               className={`p-4 rounded-2xl border space-y-3 text-xs ${subCardClass}`}
             >
               <div className="font-black text-sm text-[#D4AB58] flex items-center gap-1.5">
-                <Send className="w-4 h-4" />
-                <span>📢 ارسال پیام همگانی (Broadcast) به تمام اعضای ربات تلگرام از داخل مینی‌اپ</span>
+                <Send className="w-4 h-4 shrink-0" />
+                <span className="break-words">
+                  📢 ارسال پیام همگانی (Broadcast) به تمام اعضای ربات تلگرام از داخل مینی‌اپ
+                </span>
               </div>
               <textarea
                 rows={3}
@@ -9485,13 +10113,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <button
                 type="submit"
                 disabled={isSendingBroadcast}
-                className="w-full py-2.5 rounded-xl bg-[#D4AB58] text-[#101622] font-black text-xs cursor-pointer shadow flex items-center justify-center gap-1.5"
+                className="w-full max-w-full px-3 py-2.5 rounded-xl bg-[#D4AB58] text-[#101622] font-black text-xs whitespace-normal text-center leading-snug break-words cursor-pointer shadow flex items-center justify-center gap-1.5"
               >
-                <Send className="w-4 h-4" />
+                <Send className="w-4 h-4 shrink-0" />
                 <span>
                   {isSendingBroadcast
                     ? '⏳ در حال ارسال پیام همگانی به سرور ربات...'
-                    : '📢 ارسال فوری پیام همگانی به تمام اعضای ربات تلگرام'}
+                    : '📢 ارسال فوری پیام همگانی به اعضای ربات'}
                 </span>
               </button>
             </form>
@@ -9605,7 +10233,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   type="button"
                   disabled={isRunningSimulation}
                   onClick={handleRun50UserSimulationAndReport}
-                  className="px-4 py-2.5 rounded-xl bg-[#D4AB58] text-[#101622] font-black text-xs cursor-pointer shadow shrink-0"
+                  className="w-full sm:w-auto max-w-full whitespace-normal break-words text-center leading-snug px-4 py-2.5 rounded-xl bg-[#D4AB58] text-[#101622] font-black text-xs cursor-pointer shadow"
                 >
                   {isRunningSimulation
                     ? '⏳ در حال اجرای شبیه‌سازی و پاکسازی...'
@@ -9614,7 +10242,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               {lastSimulationSummary && (
-                <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 whitespace-pre-line font-bold text-[11px] text-emerald-200 leading-relaxed">
+                <div
+                  className={`p-3 rounded-xl border whitespace-pre-line font-bold text-[11px] leading-relaxed ${
+                    isNight
+                      ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                      : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                  }`}
+                >
                   {lastSimulationSummary}
                 </div>
               )}
@@ -9636,7 +10270,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   در این بخش می‌توانید مستقیماً وارد محیط واقعی مینی‌اپ شوید، روی هر تیتر، دکمه یا متن ثابت کلیک کنید و متن دلخواه خود را جایگزین و در سرور کلودفلر ذخیره نمایید.
                 </p>
               </div>
-              <span className="px-3 py-1 rounded-xl bg-[#D4AB58]/20 text-[#D4AB58] border border-[#D4AB58]/40 text-xs font-black shrink-0">
+              <span className="px-3 py-1 rounded-xl bg-[#D4AB58]/20 text-[#D4AB58] border border-[#D4AB58]/40 text-xs font-black shrink-0 self-start sm:self-auto">
                 {Object.keys(uiTexts || {}).length.toLocaleString('fa-IR')} متن ویرایش‌شده
               </span>
             </div>
@@ -9655,7 +10289,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   playFanfare();
                   onEnterVisualEditMode?.();
                 }}
-                className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-[#D4AB58] hover:bg-[#e2b968] text-[#101622] font-black text-xs sm:text-sm border-b-4 border-[#8A6A26] shadow-xl cursor-pointer transition-all active:translate-y-0.5"
+                className="w-full sm:w-auto max-w-full whitespace-normal break-words text-center leading-snug px-6 py-3.5 rounded-2xl bg-[#D4AB58] hover:bg-[#e2b968] text-[#101622] font-black text-xs sm:text-sm border-b-4 border-[#8A6A26] shadow-xl cursor-pointer transition-all active:translate-y-0.5"
               >
                 🎨 ورود به محیط واقعی مینی‌اپ در حالت ویرایش زنده متن‌ها
               </button>
@@ -9684,9 +10318,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     setIsSavingUiTextsServer(false);
                   }
                 }}
-                className="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs cursor-pointer shadow flex items-center justify-center gap-1.5 disabled:opacity-50"
+                className="w-full sm:flex-1 max-w-full px-3 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs cursor-pointer shadow flex items-center justify-center gap-1.5 whitespace-normal break-words text-center leading-snug disabled:opacity-50"
               >
-                <span>
+                <span className="break-words">
                   {isSavingUiTextsServer
                     ? '⏳ در حال ذخیره در سرور کلودفلر...'
                     : '💾 ذخیره نهایی در سرور کلودفلر (/api/miniapp/admin-save-ui-texts)'}
@@ -9709,7 +10343,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   );
                   triggerToast('🔄 تمام متن‌های مینی‌اپ به حالت پیش‌فرض اولیه بازگردانده شدند.');
                 }}
-                className="px-5 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 font-black text-xs cursor-pointer flex items-center justify-center gap-1.5"
+                className={`w-full sm:w-auto max-w-full px-5 py-3 rounded-xl border font-black text-xs cursor-pointer flex items-center justify-center gap-1.5 whitespace-normal break-words text-center leading-snug ${
+                  isNight
+                    ? 'bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border-rose-500/40'
+                    : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300'
+                }`}
               >
                 <span>🔄 بازگردانی تمام متن‌ها به حالت پیش‌فرض</span>
               </button>
@@ -9725,7 +10363,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               {Object.keys(uiTexts || {}).length === 0 ? (
-                <div className="p-6 rounded-xl bg-black/20 border border-current/10 text-center text-xs font-bold opacity-75">
+                <div
+                  className={`p-6 rounded-xl border border-current/10 text-center text-xs font-bold opacity-75 ${
+                    isNight ? 'bg-black/20' : 'bg-[#FAF7F0]'
+                  }`}
+                >
                   هنوز هیچ متنی تغییر داده نشده است. روی دکمه «🎨 ورود به محیط واقعی مینی‌اپ در حالت ویرایش زنده متن‌ها» بزنید و روی هر متنی که می‌خواهید کلیک کنید.
                 </div>
               ) : (
@@ -9733,15 +10375,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {Object.entries(uiTexts || {}).map(([origText, customVal]) => (
                     <div
                       key={origText}
-                      className="p-3 rounded-xl bg-black/25 border border-current/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      className={`p-3 rounded-xl border border-current/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                        isNight ? 'bg-black/25' : 'bg-[#FAF7F0]'
+                      }`}
                     >
                       <div className="space-y-1 flex-1 min-w-0">
-                        <div className="text-[11px] opacity-70 break-words">
-                          <span className="font-black text-amber-400">متن پیش‌فرض: </span>
+                        <div className="text-[11px] opacity-75 break-words">
+                          <span
+                            className={`font-black ${
+                              isNight ? 'text-amber-400' : 'text-amber-700'
+                            }`}
+                          >
+                            متن پیش‌فرض:{' '}
+                          </span>
                           {origText}
                         </div>
-                        <div className="text-xs font-black text-emerald-400 break-words">
-                          <span className="text-[#D4AB58]">متن جدید: </span>
+                        <div
+                          className={`text-xs font-black break-words ${
+                            isNight ? 'text-emerald-400' : 'text-emerald-700'
+                          }`}
+                        >
+                          <span
+                            className={isNight ? 'text-[#D4AB58]' : 'text-[#8F6B24]'}
+                          >
+                            متن جدید:{' '}
+                          </span>
                           {customVal}
                         </div>
                       </div>
@@ -9754,7 +10412,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           onUpdateUiTexts?.(next);
                           triggerToast('🔄 این متن به حالت پیش‌فرض بازگردانده شد.');
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-[11px] font-black shrink-0 cursor-pointer"
+                        className={`px-3 py-1.5 rounded-lg border text-[11px] font-black shrink-0 cursor-pointer ${
+                          isNight
+                            ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border-rose-500/40'
+                            : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300'
+                        }`}
                       >
                         حذف و بازگشت به پیش‌فرض ✕
                       </button>

@@ -346,7 +346,9 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                       className={`py-1.5 rounded-xl text-xs font-semibold border transition-all ${
                         newRepeat === cycle.id
                           ? 'bg-[#354B40] text-[#7FB69E] border-[#7FB69E]'
-                          : 'bg-white/5 border-white/10 opacity-70'
+                          : isNight
+                          ? 'bg-white/5 border-white/10 opacity-75'
+                          : 'bg-[#EAE3D2] border-[#C8BFA8] text-[#3D5249]'
                       }`}
                     >
                       {cycle.label}
@@ -441,7 +443,9 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                       className={`relative w-12 h-6 rounded-full transition-colors duration-200 border-2 cursor-pointer ${
                         reminder.enabled
                           ? 'bg-[#354B40] border-[#7FB69E]'
-                          : 'bg-zinc-800 border-zinc-700'
+                          : isNight
+                          ? 'bg-zinc-800 border-zinc-700'
+                          : 'bg-[#DDD5C3] border-[#C8BFA8]'
                       }`}
                       aria-label={`تغییر وضعیت ${reminder.title}`}
                     >
@@ -449,7 +453,9 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                         className={`absolute top-0.5 w-4 h-4 rounded-full transition-transform duration-200 shadow-md ${
                           reminder.enabled
                             ? 'left-6 bg-[#7FB69E]'
-                            : 'left-1 bg-zinc-500'
+                            : isNight
+                            ? 'left-1 bg-zinc-500'
+                            : 'left-1 bg-[#7A8C84]'
                         }`}
                       />
                     </button>
@@ -469,7 +475,13 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
             )}
           </div>
 
-          <div className="p-3 rounded-xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-80 leading-relaxed">
+          <div
+            className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-[11px] leading-relaxed ${
+              isNight
+                ? 'bg-white/5 border-white/10 opacity-80'
+                : 'bg-[#F3EDE0] border-[#D8D0C1] text-[#3D5249]'
+            }`}
+          >
             <span>💡 اعلان‌های فعال به طور خودکار به آی‌دی تلگرام شما ارسال می‌گردند.</span>
             {deletedIds.length > 0 && (
               <button

@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ThemeMode } from '../../types';
 import { saveCustomUiTextsOnBot } from '../../utils/apiBridge';
 
 interface VisualTextEditorOverlayProps {
   uiTexts: Record<string, string>;
   isVisualEditMode: boolean;
+  themeMode?: ThemeMode;
   adminTelegramId?: string;
   onUpdateUiTexts: (next: Record<string, string>) => void;
   onExitVisualEditMode: () => void;
@@ -75,10 +77,12 @@ function isInsideIgnoredContainer(node: Node | null): boolean {
 export const VisualTextEditorOverlay: React.FC<VisualTextEditorOverlayProps> = ({
   uiTexts,
   isVisualEditMode,
+  themeMode = 'night',
   adminTelegramId,
   onUpdateUiTexts,
   onExitVisualEditMode,
 }) => {
+  const isNight = themeMode !== 'day';
   const [editorMode, setEditorMode] = useState<'navigate' | 'select'>('select');
   const [hoveredEl, setHoveredEl] = useState<HTMLElement | null>(null);
   const [editingTarget, setEditingTarget] = useState<{
@@ -328,16 +332,30 @@ export const VisualTextEditorOverlay: React.FC<VisualTextEditorOverlayProps> = (
   return (
     <div data-visual-editor-ignore="true" dir="rtl">
       {/* Floating Editor Bar at Top of Screen */}
-      <div className="fixed top-2 inset-x-2 z-[9999] bg-[#0B121E]/95 backdrop-blur-xl border-2 border-[#D4AB58]/70 rounded-2xl p-2.5 shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
+      <div
+        className={`fixed top-2 inset-x-2 z-[9999] backdrop-blur-xl border-2 rounded-2xl p-2.5 ${
+          isNight
+            ? 'bg-[#0B121E]/95 border-[#D4AB58]/70 text-[#F6F1E7] shadow-[0_12px_36px_rgba(0,0,0,0.85)]'
+            : 'bg-[#FAF7F0]/95 border-[#8F6B24]/70 text-[#14201B] shadow-[0_12px_30px_rgba(20,32,27,0.2)]'
+        }`}
+      >
         <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between px-1">
+          <div className="flex flex-wrap items-center justify-between gap-1 px-1">
             <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#D4AB58] animate-pulse" />
-              <span className="text-xs font-black text-[#D4AB58]">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#D4AB58] animate-pulse shrink-0" />
+              <span
+                className={`text-xs font-black ${
+                  isNight ? 'text-[#D4AB58]' : 'text-[#8F6B24]'
+                }`}
+              >
                 نوار ابزار ویرایشگر زنده مینی‌اپ ({modifiedCount} تغییر)
               </span>
             </div>
-            <span className="text-[11px] font-bold text-gray-300">
+            <span
+              className={`text-[11px] font-bold ${
+                isNight ? 'text-gray-300' : 'text-[#3D5249]'
+              }`}
+            >
               {editorMode === 'select'
                 ? 'روی هر متن ثابت بزنید تا ویرایش شود'
                 : 'جابه‌جایی آزاد بین تب‌ها و پنجره‌ها'}
@@ -354,7 +372,9 @@ export const VisualTextEditorOverlay: React.FC<VisualTextEditorOverlayProps> = (
               className={`py-2 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 border ${
                 editorMode === 'select'
                   ? 'bg-[#D4AB58] text-[#090F1A] border-[#D4AB58] shadow-md'
-                  : 'bg-sky-500/20 text-sky-300 border-sky-500/40 hover:bg-sky-500/30'
+                  : isNight
+                  ? 'bg-sky-500/20 text-sky-300 border-sky-500/40 hover:bg-sky-500/30'
+                  : 'bg-sky-50 text-sky-800 border-sky-300 hover:bg-sky-100'
               }`}
             >
               {editorMode === 'select'
@@ -367,7 +387,11 @@ export const VisualTextEditorOverlay: React.FC<VisualTextEditorOverlayProps> = (
               type="button"
               disabled={isSavingCloud}
               onClick={handleSaveToCloudflare}
-              className="py-2 px-3 rounded-xl text-xs font-black bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
+              className={`py-2 px-3 rounded-xl text-xs font-black border transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 ${
+                isNight
+                  ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
+                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+              }`}
             >
               {isSavingCloud
                 ? '⏳ در حال ذخیره در کلودفلر...'
@@ -378,7 +402,11 @@ export const VisualTextEditorOverlay: React.FC<VisualTextEditorOverlayProps> = (
             <button
               type="button"
               onClick={onExitVisualEditMode}
-              className="py-2 px-3 rounded-xl text-xs font-black bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 transition-all flex items-center justify-center gap-1.5"
+              className={`py-2 px-3 rounded-xl text-xs font-black border transition-all flex items-center justify-center gap-1.5 ${
+                isNight
+                  ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border-rose-500/40'
+                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300'
+              }`}
             >
               🔙 خروج و بازگشت به پنل مدیریت
             </button>
@@ -389,8 +417,12 @@ export const VisualTextEditorOverlay: React.FC<VisualTextEditorOverlayProps> = (
           <div
             className={`mt-2 px-3 py-1.5 rounded-xl text-[11px] font-bold border ${
               toastMessage.ok
-                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                ? isNight
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                : isNight
+                ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                : 'bg-rose-50 border-rose-300 text-rose-700'
             }`}
           >
             {toastMessage.text}
@@ -401,29 +433,63 @@ export const VisualTextEditorOverlay: React.FC<VisualTextEditorOverlayProps> = (
       {/* Compact Modal for Editing Selected Text */}
       {editingTarget && (
         <div className="fixed inset-0 z-[10000] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#0E1726] border-2 border-[#D4AB58]/60 rounded-2xl p-4 shadow-2xl space-y-3">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <h4 className="text-sm font-black text-[#D4AB58]">
+          <div
+            className={`w-full max-w-md border-2 rounded-2xl p-4 shadow-2xl space-y-3 ${
+              isNight
+                ? 'bg-[#0E1726] border-[#D4AB58]/60 text-[#F6F1E7]'
+                : 'bg-[#FAF7F0] border-[#8F6B24]/70 text-[#14201B]'
+            }`}
+          >
+            <div
+              className={`flex items-center justify-between border-b pb-2.5 ${
+                isNight ? 'border-white/10' : 'border-[#C8BFA8]'
+              }`}
+            >
+              <h4
+                className={`text-sm font-black ${
+                  isNight ? 'text-[#D4AB58]' : 'text-[#8F6B24]'
+                }`}
+              >
                 ✏️ ویرایش زنده متن انتخاب‌شده
               </h4>
               <button
                 type="button"
                 onClick={() => setEditingTarget(null)}
-                className="w-7 h-7 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold flex items-center justify-center"
+                className={`w-7 h-7 rounded-lg text-xs font-bold flex items-center justify-center cursor-pointer ${
+                  isNight
+                    ? 'bg-white/5 hover:bg-white/10 text-gray-300'
+                    : 'bg-[#EAE3D2] hover:bg-[#DDD5C3] text-[#14201B]'
+                }`}
               >
                 ✕
               </button>
             </div>
 
             <div className="space-y-1">
-              <div className="text-[11px] font-bold text-gray-400">متن فعلی (پیش‌فرض):</div>
-              <div className="p-2.5 rounded-xl bg-black/40 border border-white/10 text-xs text-gray-300 leading-relaxed break-words">
+              <div
+                className={`text-[11px] font-bold ${
+                  isNight ? 'text-gray-400' : 'text-[#4A5E55]'
+                }`}
+              >
+                متن فعلی (پیش‌فرض):
+              </div>
+              <div
+                className={`p-2.5 rounded-xl border text-xs leading-relaxed break-words ${
+                  isNight
+                    ? 'bg-black/40 border-white/10 text-gray-300'
+                    : 'bg-[#FFFFFF] border-[#C8BFA8] text-[#2D443B]'
+                }`}
+              >
                 {editingTarget.originalKey}
               </div>
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] font-bold text-[#D4AB58] block">
+              <label
+                className={`text-[11px] font-bold block ${
+                  isNight ? 'text-[#D4AB58]' : 'text-[#8F6B24]'
+                }`}
+              >
                 متن جدید را وارد کنید:
               </label>
               <textarea
@@ -434,7 +500,11 @@ export const VisualTextEditorOverlay: React.FC<VisualTextEditorOverlayProps> = (
                     prev ? { ...prev, draftText: e.target.value } : null
                   )
                 }
-                className="w-full rounded-xl bg-[#090F1A] border border-[#D4AB58]/50 p-2.5 text-xs text-white focus:outline-none focus:border-[#D4AB58] leading-relaxed"
+                className={`w-full rounded-xl border p-2.5 text-xs focus:outline-none focus:border-[#D4AB58] leading-relaxed ${
+                  isNight
+                    ? 'bg-[#090F1A] border-[#D4AB58]/50 text-white'
+                    : 'bg-[#FFFFFF] border-[#C8BFA8] text-[#14201B]'
+                }`}
                 placeholder="متن جایگزین را بنویسید..."
                 autoFocus
               />
@@ -444,7 +514,7 @@ export const VisualTextEditorOverlay: React.FC<VisualTextEditorOverlayProps> = (
               <button
                 type="button"
                 onClick={handleSaveTextOverride}
-                className="flex-1 py-2.5 rounded-xl bg-[#D4AB58] hover:bg-[#e0ba6c] text-[#090F1A] text-xs font-black transition-all"
+                className="flex-1 py-2.5 rounded-xl bg-[#D4AB58] hover:bg-[#e0ba6c] text-[#090F1A] text-xs font-black transition-all cursor-pointer"
               >
                 ✅ اعمال و ذخیره متن
               </button>
@@ -452,7 +522,11 @@ export const VisualTextEditorOverlay: React.FC<VisualTextEditorOverlayProps> = (
                 <button
                   type="button"
                   onClick={handleRevertSingleText}
-                  className="px-3 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-bold transition-all"
+                  className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                    isNight
+                      ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-500/40'
+                      : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                  }`}
                 >
                   🔄 پیش‌فرض
                 </button>
@@ -460,7 +534,11 @@ export const VisualTextEditorOverlay: React.FC<VisualTextEditorOverlayProps> = (
               <button
                 type="button"
                 onClick={() => setEditingTarget(null)}
-                className="px-3 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold transition-all"
+                className={`px-3 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  isNight
+                    ? 'bg-white/5 hover:bg-white/10 text-gray-300'
+                    : 'bg-[#EAE3D2] hover:bg-[#DDD5C3] text-[#14201B]'
+                }`}
               >
                 انصراف
               </button>
